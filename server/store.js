@@ -581,7 +581,12 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         if (!voter) return refusal(403, 'fun.person_required', 'A vote needs a signed-in person or a public chat username.');
         return await s.tx(async (t) => {
             const plan = await planBySlug(slug, t);
-            if (!plan || plan.visibility === 'hidden') return refusal(404, 'fun.plan_not_found', 'No such plan.');
+            // Who may vote is who may see it (12-07: "Only me" and "Specific people" are kept as the column value 'hidden', and the vote refused
+            // every one of them, the owner too, with "No such plan"). A plan staff took down is cancelled, and refused below.
+            const owner = via === 'web' && plan && plan.owner_subject === subject;
+            if (!plan || plan.status === 'cancelled' || !await readerMaySee('plan', plan.slug, plan.visibility, { subject: via === 'web' ? subject : null, owner })) {
+                return refusal(404, 'fun.plan_not_found', 'No such plan.');
+            }
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
             if (new Date(plan.closes_at).getTime() <= s.now()) return refusal(409, 'fun.plan_closed', 'Voting has closed.');
             let opt = null;
@@ -671,12 +676,14 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null };
     }
 
-    async function hidePlan({ slug, staff = false }) {
-        if (!staff) return refusal(403, 'fun.staff_required', 'Only staff can hide a plan.');
+    /** Staff takes a plan down; its owner removes it (12-07: an owner had no way to remove a plan of their own). */
+    async function hidePlan({ slug, staff = false, subject = null }) {
         return await s.tx(async (t) => {
             const plan = await planBySlug(slug, t);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
-            if (plan.visibility === 'hidden') return { ok: true, plan: wirePlan(plan), unchanged: true };
+            if (!staff && !(subject && plan.owner_subject === subject)) return refusal(403, 'fun.staff_required', 'Only its owner or staff can remove a plan.');
+            // removed is cancelled: 'hidden' alone is also how "Only me" is kept, so it cannot mean removed
+            if (plan.status === 'cancelled') return { ok: true, plan: wirePlan(plan), unchanged: true };
             const updated = await t.maybe("UPDATE fun_plans SET visibility = 'hidden', status = 'cancelled', revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING *", [plan.id]);
             if (sharing) await sharing.setSystemAudience('plan', plan.slug, 'hidden', t);
             await search.sync(t, 'plan', wirePlan(updated), []);
