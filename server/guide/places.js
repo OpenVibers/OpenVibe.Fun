@@ -17,7 +17,7 @@ const ATTRIBUTION = {
 const SOURCE = {
     name: 'OpenStreetMap',
     url: 'https://www.openstreetmap.org/',
-    via: 'Overpass API',
+    via: 'OpenVibe\'s monthly copy',
     license: 'ODbL 1.0',
     fetched_note: 'fetched by OpenVibe.Fun and cached for 7 days',
 };
