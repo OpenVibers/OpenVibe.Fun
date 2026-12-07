@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * The only outbound hosts the local guide reads: Nominatim (a place name → coordinates), Overpass (OpenStreetMap
- * places within a small radius) and, only when TICKETMASTER_API_KEY is configured, Ticketmaster's Discovery API.
+ * The only outbound hosts the local guide reads: Nominatim (a place name → coordinates), our own places index
+ * (OpenVibe.Sources; a public Overpass server only when it cannot answer) for what is within a small radius, and, only when TICKETMASTER_API_KEY is configured, Ticketmaster's Discovery API.
  * Each is a community or free service with published usage rules, and this module is what keeps us inside them:
  *
  *   identify  every request carries FUN_OSM_USER_AGENT (an OpenVibe.Fun contact URL), never a browser's
@@ -75,8 +75,9 @@ function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => 
 
     async function fetchJson(url, init = {}, { timeoutMs = osm.timeoutMs, minIntervalMs = osm.minIntervalMs, what = 'OpenStreetMap' } = {}) {
         let res;
+        const paced = (fn) => (minIntervalMs ? pacerFor(url.toString(), minIntervalMs).run(fn) : fn());
         try {
-            res = await pacerFor(url.toString(), minIntervalMs).run(() => fetchImpl(url.toString(), {
+            res = await paced(() => fetchImpl(url.toString(), {
                 ...init,
                 headers: {
                     'User-Agent': osm.userAgent,
@@ -134,15 +135,20 @@ function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => 
         return cached(key, () => fetchJson(url, {}, { what: 'OpenStreetMap Nominatim' }), { ttlMs: osm.cacheTtlMs, failedWithinMs: osm.retryAfterMs, what: 'OpenStreetMap Nominatim' });
     }
 
-    /** One bounded Overpass query → its elements, cached by the exact query. */
+    /** One bounded Overpass query → its elements, cached by the exact query. Our own index first, then the public servers in order. */
     function overpass(query) {
         const body = `data=${encodeURIComponent(String(query))}`;
         const key = `overpass:v1:${sha(query)}`;
-        return cached(key, () => fetchJson(new URL(osm.overpassUrl), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body,
-        }, { what: 'OpenStreetMap Overpass' }), { ttlMs: osm.cacheTtlMs, failedWithinMs: osm.retryAfterMs, what: 'OpenStreetMap Overpass' });
+        const post = { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body };
+        const servers = [...(osm.placesUrl ? [[osm.placesUrl, { what: 'our places index', minIntervalMs: 0, timeoutMs: 5000 }]] : []), ...osm.overpassUrls.map((u) => [u, { what: 'OpenStreetMap Overpass' }])];
+        return cached(key, async () => {
+            let failure;
+            for (const [url, opts] of servers) {
+                try { return await fetchJson(new URL(url), post, opts); }
+                catch (err) { failure = err; log.warn && log.warn(`[guide] ${new URL(url).host}: ${err.message}`); }
+            }
+            throw failure;
+        }, { ttlMs: osm.cacheTtlMs, failedWithinMs: osm.retryAfterMs, what: 'OpenStreetMap Overpass' });
     }
 
     /** Ticketmaster Discovery, only when a key is configured. The key is a query parameter at the edge and is never cached. */

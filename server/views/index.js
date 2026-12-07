@@ -127,7 +127,7 @@ function home({ counts = {}, featured = [], plans = [], now = Date.now(), base =
         ],
         faq: { items: [
             ['Is this a social network?', 'No. Fun never posts to Chat or Live. It reads their public pages, and the only write to another service is a plan added to your own Today with your own Network token.'],
-            ['Where does the guide get its places?', 'OpenStreetMap through Nominatim and Overpass, within both usage policies: a contact User-Agent, one request a second per host, a bounded around: query, and a seven-day cache. Every answer credits OSM (ODbL).'],
+            ['Where does the guide get its places?', 'OpenStreetMap. The place you type is looked up once through its Nominatim service; what is around it comes from our own copy of the map, made new every month. Every answer credits OpenStreetMap (ODbL).'],
             ['Can a quest be dangerous?', 'No. Every suggestion is checked against a small dangerous/illegal/trespassing/harassment filter before it is stored, the streamer sets the limits, and any public quest can be reported to staff.'],
             ['What do you get for completing one?', coins ? 'A free local badge, always, and OpenCoins: loyalty points, never money, with a daily cap per person.' : 'A free local badge. Nothing here is money.'],
         ] },

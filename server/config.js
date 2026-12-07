@@ -79,7 +79,10 @@ function load(env = process.env) {
         // pace it, cache the answer, and keep a bounded around: query. Ticketmaster is off unless a key is configured.
         osm: {
             nominatimUrl: trim(env.FUN_NOMINATIM_URL || 'https://nominatim.openstreetmap.org'),
-            overpassUrl: trim(env.FUN_OVERPASS_URL || 'https://overpass-api.de/api/interpreter'),
+            // Our own index of OpenStreetMap's places (OpenVibe.Sources server/places/) first, then public Overpass servers that
+            // allow websites. Never overpass-api.de: its policy excludes them, and it refuses us.
+            placesUrl: trim(env.OV_PLACES_URL ?? (env.NODE_ENV === 'production' ? 'http://127.0.0.1:4720/internal/places/interpreter' : '')),
+            overpassUrls: String(env.FUN_OVERPASS_URL || 'https://overpass.private.coffee/api/interpreter').split(',').map((u) => trim(u.trim())).filter(Boolean),
             userAgent: env.FUN_OSM_USER_AGENT || `OpenVibeFun/0.1 (+${baseUrl}; contact@openvibe.network)`,
             email: String(env.FUN_OSM_EMAIL || '').trim(),
             minIntervalMs: Math.max(0, int(env.FUN_OSM_MIN_INTERVAL_MS, 1000)),
