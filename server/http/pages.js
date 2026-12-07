@@ -372,8 +372,8 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/plans/:slug/hide', guard, async (req, res) => {
-        if (!staffViewer(req)) return notFromHere(req, res);
-        const out = await store.hidePlan({ slug: String(req.params.slug || ''), staff: true });
+        const out = await store.hidePlan({ slug: String(req.params.slug || ''), staff: staffViewer(req), subject: req.viewer.subject });
+        if (out.status === 403) return notFromHere(req, res);
         if (!out.ok) return renderPlan(req, res, { problem: out.message, status: out.status || 400 });
         return res.redirect(303, '/plans');
     });

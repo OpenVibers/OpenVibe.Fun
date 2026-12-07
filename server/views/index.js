@@ -383,7 +383,7 @@ ${signedIn ? `<details class="fu-report"><summary>Report this plan</summary><for
 <label class="fu-field"><span>Why?</span><select name="kind"><option value="safety">Unsafe</option><option value="spam">Spam</option><option value="other">Other</option></select></label>
 <label class="fu-field"><span>What is wrong?</span><input name="reason" type="text" maxlength="2000" required></label>
 <button class="fu-btn fu-btn-quiet" type="submit">Send the report</button></form></details>` : `<p class="fu-muted"><a href="/auth/login?next=${encodeURIComponent(`/plans/${p.slug}`)}">Sign in</a> to report.</p>`}
-${staff ? `<form method="post" action="/plans/${esc(p.slug)}/hide" class="fu-inline"><button class="fu-btn fu-btn-quiet" type="submit">Hide (staff)</button></form>` : ''}
+${mine || staff ? `<form method="post" action="/plans/${esc(p.slug)}/hide" class="fu-inline"><button class="fu-btn fu-btn-quiet" type="submit">${mine ? 'Remove this plan' : 'Hide (staff)'}</button></form>` : ''}
 </section>
 <footer class="fu-plan-foot"><a class="fu-btn fu-btn-quiet" href="/plans">All plans</a>${remind}<span class="fu-fine">Share link: ${esc(p.slug)}</span></footer>
 </article></div>`;

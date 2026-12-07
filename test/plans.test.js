@@ -104,6 +104,21 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual(tomb.payload.deleted, true);
             assert.strictEqual(tomb.payload.type, 'plan');
         });
+        await check('a private plan: its owner and the people it is shared with vote, nobody else sees it; its owner removes it', async () => {
+            // 12-07: "Only me" is kept as 'hidden', and every vote on it was "No such plan", the owner's too
+            const r = await t.get('/api/v1/plans', { as: kim, json: { title: 'Only for me', starts_at: future, timezone: 'UTC', visibility: 'hidden', options: [{ title: 'A' }, { title: 'B' }] } });
+            assert.strictEqual(r.status, 201, r.text);
+            const p = r.json();
+            const vote = (who) => t.get(`/api/v1/plans/${p.slug}/vote`, { as: who, json: { option_id: p.options[0].id } });
+            assert.strictEqual((await vote(kim)).status, 200, 'its owner votes');
+            assert.strictEqual((await vote(bo)).status, 404, 'somebody else does not even learn it is there');
+            const gone = await t.get(`/plans/${p.slug}/hide`, { as: kim, form: { go: '1' } });
+            assert.ok([302, 303].includes(gone.status), gone.text.slice(0, 200));
+            assert.strictEqual((await vote(kim)).status, 404, 'a removed plan takes no votes');
+            const other = await t.get('/api/v1/plans', { as: ada, json: { title: 'Ada plans', starts_at: future, timezone: 'UTC', options: [{ title: 'X' }] } });
+            const refused = await t.get(`/plans/${other.json().slug}/hide`, { as: kim, form: { go: '1' } });
+            assert.ok(refused.status >= 400, 'nobody removes somebody else\'s plan');
+        });
     } finally {
         await t.close();
     }
