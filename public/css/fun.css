@@ -162,4 +162,4 @@ html.ov-motion .fu-flip-card { animation: fu-flip .8s cubic-bezier(.2,.7,.2,1) .
     .table-wrap > table:has(thead th:nth-child(3)):has(td[data-label]) td:empty { display: none; }
 }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
-/* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes #274, #153, 12-09). */
+/* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
