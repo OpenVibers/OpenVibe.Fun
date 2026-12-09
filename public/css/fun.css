@@ -9,7 +9,10 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .fu a { color: var(--room-strong); }
 .fu .ovk-i { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .fu-wrap { max-width: 1180px; margin: 0 auto; padding: 0 16px; }
-.fu-narrow { max-width: 620px; }
+/* A narrow page keeps the site's rail and left edge, its content a readable width (UI notes #83 #84, 12-08: the plan
+   form was a centred 588 px strip in a 1926 px page). */
+.fu-narrow { max-width: 1180px; }
+.fu-narrow > * { max-width: 620px; }
 .fu-page-pad { padding-top: clamp(28px, 6vw, 64px); }
 .fu h2 { margin: 0; font-size: 1.2rem; font-weight: 800; letter-spacing: -.01em; }
 .fu-kicker { margin: 0 0 4px; font-size: .75rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--room-strong); }
@@ -163,3 +166,13 @@ html.ov-motion .fu-flip-card { animation: fu-flip .8s cubic-bezier(.2,.7,.2,1) .
 }
 /* Design rule 201: the intro is one line on a computer, at most two on a phone. */
 /* Intros are never clamped on a phone: they wrap (design rule never-hide-content; UI notes 274 and 153, 12-09). */
+
+/* The plan form on a wider screen: related fields side by side (title and city; when, voting closes and the zone; who
+   sees it and the Live chat; each option and its date), one per row on a phone (UI note #84). */
+.fu-cols { display: grid; gap: 14px 16px; min-width: 0; }
+@media (min-width: 760px) {
+    .fu-narrow > #fu-plan-form { max-width: 900px; }
+    .fu-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fu-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .fu-cols-opt { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}
