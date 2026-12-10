@@ -27,6 +27,16 @@ const NAV = [
     { label: 'Developers', href: '/developers' },
 ];
 
+// The phone's bottom bar (12-09, UI note #382: Fun was one of four sites without it, so a phone reached its places only
+// through the menu): the main places, five at most, each with its glyph.
+const APP_BAR = [
+    { label: 'Home', href: '/', icon: 'home' },
+    { label: 'Guide', href: '/guide', icon: 'compass' },
+    { label: 'Quests', href: '/quests', icon: 'flag' },
+    { label: 'Plans', href: '/plans', icon: 'calendar' },
+    { label: 'Streamers', href: '/live', icon: 'video' },
+];
+
 const hashes = new Map();
 function assetVersion(rel) {
     if (hashes.has(rel)) return hashes.get(rel);
@@ -60,6 +70,7 @@ function renderPage(o) {
         loginUrl: '/auth/login?next={path}',
         logoutUrl: '/auth/logout?next={path}',
         notificationsRealtime: true,
+        appBar: APP_BAR,
     };
     const footer = { service: 'fun', variant: 'full', mount: '#ov-footer', brandName: SITE_NAME };
     const account = signedIn
