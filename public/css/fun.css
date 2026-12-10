@@ -25,9 +25,12 @@ html, body { margin: 0; background: var(--bg-primary, #0a0f1c); color: var(--tex
 .fu-count { color: var(--text-muted, #7386a3); font-size: .86rem; }
 .fu-more { display: inline-flex; align-items: center; gap: 2px; font-weight: 700; font-size: .9rem; text-decoration: none; }
 .fu-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
-.fu-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--room-fill); color: var(--room-on) !important; font: inherit; font-weight: 700; font-size: .95rem; text-decoration: none; cursor: pointer; }
+.fu-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--room-fill); color: var(--room-on) !important; font: inherit; font-weight: 700; font-size: .95rem; text-decoration: none; cursor: pointer; }
 .fu-btn-quiet { background: transparent; color: var(--text-primary, #e6edf7) !important; border: 1px solid var(--border, #1f2d47); }
 .fu-btn-small { min-height: 34px; padding: 0 14px; font-size: .86rem; }
+/* A finger's target (12-09, UI note #372: the quest list's Open a board on Live measured 191 x 42 px, and the small
+   buttons 34): every button is 44 px; a small one keeps its look with a mouse. */
+@media (pointer: coarse) { .fu-btn-small { min-height: 44px; } }
 .fu-btn.is-mine { background: color-mix(in srgb, var(--room-accent) 22%, transparent); color: var(--room-strong) !important; }
 .fu-btn:focus-visible { outline: 2px solid var(--room-accent); outline-offset: 2px; }
 .fu-note { margin: 14px 0; padding: 11px 14px; border-radius: 14px; font-weight: 600; background: color-mix(in srgb, var(--room-accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--room-accent) 30%, transparent); }
