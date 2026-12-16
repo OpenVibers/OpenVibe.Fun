@@ -179,3 +179,9 @@ html.ov-motion .fu-flip-card { animation: fu-flip .8s cubic-bezier(.2,.7,.2,1) .
     .fu-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .fu-cols-opt { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 }
+
+@media (pointer: coarse) {
+  .fu-more, .fu-first-list a, .fu-demo-board a, .fu-demo-plan a { position: relative; }
+  .fu-more::after { content: ''; position: absolute; left: 0; right: 0; top: -14px; bottom: -14px; }
+  .fu-first-list a::after, .fu-demo-board a::after, .fu-demo-plan a::after { content: ''; position: absolute; left: 0; right: 0; top: -13px; bottom: -13px; }
+}
