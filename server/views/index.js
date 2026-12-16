@@ -127,7 +127,7 @@ function home({ counts = {}, featured = [], plans = [], now = Date.now(), base =
         ],
         faq: { items: [
             ['Is this a social network?', 'No. Fun never posts to Chat or Live. It reads their public pages, and the only write to another service is a plan added to your own Today with your own Network token.'],
-            ['Where does the guide get its places?', 'OpenStreetMap. The place you type is looked up once through its Nominatim service; what is around it comes from our own copy of the map, made new every month. Every answer credits OpenStreetMap (ODbL).'],
+            ['Where does the guide get its places?', 'OpenStreetMap. The place you type is looked up once through its Nominatim service; what is around it comes from our own copy of the map, made new every month. Every answer credits OpenStreetMap (ODbL). The guide is deterministic: no model call and no paid provider.'],
             ['Can a quest be dangerous?', 'No. Every suggestion is checked against a small dangerous/illegal/trespassing/harassment filter before it is stored, the streamer sets the limits, and any public quest can be reported to staff.'],
             ['What do you get for completing one?', coins ? 'A free local badge, always, and OpenCoins: loyalty points, never money, with a daily cap per person.' : 'A free local badge. Nothing here is money.'],
         ] },
@@ -172,7 +172,7 @@ function guide({ values = {}, result = null, error = null, events = false } = {}
     const v = { q: '', kind: 'all', radius: '', accessible: false, rainy: false, kids: false, cheap: false, ...values };
     return `<div class="fu-wrap fu-guide-page" id="fu-guide">
 <header class="fu-page-h"><p class="fu-kicker">The local guide</p><h1>What's fun near me?</h1>
-<p class="fu-lede">A town, a rainy afternoon, a cheap date or a playground. The guide reads OpenStreetMap for places${events ? ' and Ticketmaster for events' : ''}. It is deterministic: no model call and no paid provider.</p></header>
+<p class="fu-lede">A town, a rainy afternoon, a cheap date or a playground. The guide searches nearby OpenStreetMap places${events ? ' and Ticketmaster events' : ''}, with a map link for every answer.</p></header>
 <form id="fu-guide-form" class="fu-form fu-card" method="get" action="/guide">
 <label class="fu-field"><span>Where?</span><input name="q" type="text" maxlength="200" value="${esc(v.q)}" placeholder="Portland, Oregon" required></label>
 <label class="fu-field"><span>What kind?</span><select name="kind">${Object.entries(KIND_LABEL).map(([k, l]) => `<option value="${esc(k)}"${v.kind === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
