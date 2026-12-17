@@ -58,6 +58,7 @@ function createUpstreams({ config, fetchImpl = globalThis.fetch, now = () => Dat
         const first = streams[0] || null;
         const value = {
             found: true,
+            subject: data.channel.subject_id,
             username: String(data.channel.username || name),
             display_name: typeof data.channel.display_name === 'string' ? data.channel.display_name.slice(0, 80) : null,
             live: streams.length > 0,
