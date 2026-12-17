@@ -71,6 +71,8 @@ function listen(handler) {
 }
 
 async function startUpstreams() {
+    const people = new Map();
+    const mapping = new Map();
     const state = {
         channels: JSON.parse(JSON.stringify(DEFAULT_CHANNELS)),
         messages: DEFAULT_MESSAGES.map((m) => ({ ...m })),
@@ -87,22 +89,27 @@ async function startUpstreams() {
         const p = url.pathname;
         state.requests.push({ method: req.method, path: p, query: Object.fromEntries(url.searchParams), headers: { ...req.headers }, body: raw });
 
-        const live = p.match(/^\/api\/streams\/channel\/([^/]+)\/live$/);
+        const live = p.match(/^\/api\/streams\/channel\/by-subject\/([^/]+)$/);
         if (live) {
-            const username = decodeURIComponent(live[1]);
-            const ch = state.channels[username];
+            const subject = decodeURIComponent(live[1]);
+            const binding = mapping.get(subject);
+            const ch = binding && state.channels[binding.fixture];
             if (!ch) return json(404, { error: 'Channel not found' });
-            return json(200, { channel: { username, display_name: ch.display_name, user_id: 7 }, streams: ch.live ? ch.streams : [] });
+            return json(200, { channel: { username: binding.current, subject_id: subject, display_name: ch.display_name, user_id: 7 }, streams: ch.live ? ch.streams : [] });
         }
 
-        if (p === '/api/chat/global/history') {
-            const username = String(url.searchParams.get('username') || '');
+        const chat = p.match(/^\/api\/chat\/channel\/by-subject\/([^/]+)\/history$/);
+        if (chat) {
+            const subject = decodeURIComponent(chat[1]);
+            const binding = mapping.get(subject);
+            if (!binding) return json(404, {});
             const afterId = url.searchParams.get('after_id');
             const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 200)));
-            let list = state.messages.filter((m) => !username || m.channel === username || m.username === username);
+            let list = state.messages.filter((m) => m.channel_subject ? m.channel_subject === subject : m.channel === binding.fixture);
             if (afterId != null) list = list.filter((m) => Number(m.id) > Number(afterId));
-            list = [...list].sort((a, b) => Number(a.id) - Number(b.id)).slice(0, limit);
-            return json(200, { messages: list, latest_id: list.length ? list[list.length - 1].id : null });
+            list = [...list].sort((a, b) => Number(a.id) - Number(b.id)).slice(0, limit)
+                .map((m) => ({ ...m, subject: m.subject || people.get(m.username) || null }));
+            return json(200, { channel_subject_id: subject, messages: list });
         }
 
         if (p === '/api/v1/events' && req.method === 'POST') {
@@ -140,6 +147,12 @@ async function startUpstreams() {
         requestsFor(path) { return state.requests.filter((r) => r.path === path); },
         lastFor(path) { return state.requests.filter((r) => r.path === path).pop() || null; },
         setChannel(username, ch) { state.channels[username] = ch; },
+        register(u) {
+            people.set(u.username, u.subject);
+            if (u.username === 'ada' || u.username === 'bo') mapping.set(u.subject, { fixture: u.username, current: u.username });
+            if (u.username === 'alice') mapping.set(u.subject, { fixture: 'ada', current: 'ada' });
+        },
+        renameChannel(subject, current) { mapping.get(subject).current = current; },
         addMessage(m) { state.messages.push(m); },
     };
 }

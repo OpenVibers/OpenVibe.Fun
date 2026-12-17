@@ -1,6 +1,6 @@
 'use strict';
 /**
- * IRL quests on Live: a streamer opens a board (the public Live channel and Network username must match), viewers
+ * IRL quests on Live: a streamer opens a board (the public Live channel must belong to the Network subject), viewers
  * suggest, chat or the page votes, the owner accepts exactly one, marks it live/completed, and a chat quorum or a
  * moderator verifies it. The safety filter refuses dangerous/illegal/harassment suggestions before they are stored;
  * staff can hide a public quest and report handling stays staff-only.
@@ -17,11 +17,11 @@ const { boot, check, done } = require('./helpers/boot');
         const kim = t.network.addUser('kim');
         const mod = t.network.addUser('mod', { role: 'global_mod' });
 
-        await check('a board needs the signed-in username to match the public Live channel', async () => {
+        await check('a board needs a public Live channel bound to the account', async () => {
             const wrongUser = await t.get('/api/v1/quests/boards', { as: bo, json: { live_username: 'ada', title: 'Not mine' } });
-            assert.strictEqual(wrongUser.status, 403);
-            assert.strictEqual(wrongUser.json().code, 'fun.streamer_username');
-            const missing = await t.get('/api/v1/quests/boards', { as: bo, json: { live_username: 'nobody', title: 'No channel' } });
+            assert.strictEqual(wrongUser.status, 409);
+            assert.strictEqual(wrongUser.json().code, 'fun.channel_changed');
+            const missing = await t.get('/api/v1/quests/boards', { as: kim, json: { live_username: 'nobody', title: 'No channel' } });
             assert.strictEqual(missing.status, 404);
             assert.strictEqual(missing.json().code, 'fun.channel_not_found');
             const notFromHere = await t.get('/api/v1/quests/boards', { as: ada, json: { live_username: 'ada', title: 'Cross site' }, origin: 'https://evil.example' });
@@ -88,7 +88,7 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual(noQuorum.status, 409);
             assert.strictEqual(noQuorum.json().code, 'fun.quest_quorum');
             for (const name of ['zoe', 'li', 'max']) {
-                const out = await t.ctx.store.recordQuestCheck({ slug: first.slug, chatUsername: name, via: 'chat', chatMessageId: `m-${name}` });
+                const out = await t.ctx.store.recordQuestCheck({ slug: first.slug, chatAuthor: t.network.addUser(name).subject, chatChannel: ada.subject, via: 'chat', chatMessageId: `m-${name}` });
                 assert.strictEqual(out.ok, true, JSON.stringify(out));
             }
             const verify = await t.get(`/api/v1/quests/${first.slug}/verify`, { as: ada, json: { via: 'chat' } });

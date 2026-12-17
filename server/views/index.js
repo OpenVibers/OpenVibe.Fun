@@ -215,14 +215,14 @@ function questNew({ values = {}, problem = null } = {}) {
 <p class="fu-lede">One board for one session. Your signed-in Network username must match the Live channel; Fun checks the public Live channel before it writes anything.</p></header>
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
 <form id="fu-board-form" class="fu-form fu-card" method="post" action="/quests/boards">
-<label class="fu-field"><span>Live channel</span><input name="live_username" type="text" maxlength="64" value="${esc(v.live_username || '')}" required placeholder="your channel name"></label>
+<p class="fu-fine">This board uses the Live channel linked to your OpenVibe account.</p>
 <label class="fu-field"><span>Board title</span><input name="title" type="text" maxlength="120" value="${esc(v.title || '')}" required placeholder="Saturday IRL quests"></label>
 <label class="fu-field"><span>City (optional)</span><input name="city" type="text" maxlength="120" value="${esc(v.city || '')}" placeholder="Portland, Oregon"></label>
 <label class="fu-field"><span>Closes (optional, four hours from now if empty)</span><input name="closes_at" type="datetime-local" value="${esc(v.closes_at || '')}"></label>
 <input type="hidden" name="timezone" value="${esc(v.timezone || 'UTC')}" data-auto>
 <label class="fu-field"><span>Most suggestions</span><input name="max_suggestions" type="number" min="1" max="100" value="${esc(v.max_suggestions || 30)}"></label>
 <label class="fu-check"><input type="checkbox" name="accessible_only" value="1"${v.accessible_only ? ' checked' : ''}> Only accessible activities</label>
-<label class="fu-field"><span>Chat channel for votes</span><input name="chat_username" type="text" maxlength="64" value="${esc(v.chat_username || '')}" placeholder="defaults to the Live channel"></label>
+
 <div class="fu-actions"><button class="fu-btn" type="submit">Open the board</button></div>
 <script>(function(){try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone;document.querySelectorAll('input[name=timezone][data-auto]').forEach(function(i){if(z&&(!i.value||i.value==='UTC'))i.value=z;});}catch(e){}})();</script>
 <p class="fu-fine">The board itself is unlisted; only the quest you accept becomes public.</p>
@@ -233,7 +233,7 @@ function board({ board: b, quests: list = [], live = null, signedIn = false, min
     return `<div class="fu-wrap" id="fu-board" data-board="${esc(b.id)}">
 <header class="fu-page-h"><p class="fu-kicker">Quest board ${mine || staff ? '· yours' : ''}</p><h1>${esc(b.title)}</h1>
 <p class="fu-lede">${esc(b.live_username)} on OpenVibe.Live${b.city ? ` · ${esc(b.city)}` : ''} · ${b.accessible_only ? 'accessible activities only · ' : ''}closes ${when(b.closes_at)}. ${live && live.found && live.live ? '<strong>Live now.</strong>' : ''}</p>
-<div class="fu-actions"><a class="fu-btn" href="${esc(live && live.url ? live.url : `https://openvibe.live/@${encodeURIComponent(b.live_username)}`)}" rel="noopener">Watch @${esc(b.live_username)}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
+<div class="fu-actions"><a class="fu-btn" href="${esc(b.streamer_subject ? `https://openvibe.live/u/${encodeURIComponent(b.streamer_subject)}` : 'https://openvibe.live/')}" rel="noopener">Watch${live?.username ? ` @${esc(live.username)}` : ' on Live'}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
 ${flash ? `<p class="fu-note" role="status">${esc(flash)}</p>` : ''}
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
 ${b.status === 'open' && signedIn ? `<section class="fu-section" id="fu-suggest" aria-labelledby="fu-suggest-h"><h2 id="fu-suggest-h">Suggest a challenge</h2>
@@ -267,7 +267,7 @@ function quest({ q, board: b, live = null, signedIn = false, voted = false, mine
 <header class="fu-page-h"><p class="fu-kicker">${categoryLabel(q.category)} · ${statusBadge(q.status)}${mine ? ' · your quest' : ''}</p><h1>${esc(q.title)}</h1>
 ${mine ? `<p><button type="button" class="fu-btn fu-btn-quiet" data-ov-share-sheet data-kind="quest" data-id="${esc(q.slug)}" data-title="${esc(q.title)}">Share</button></p>` : ''}
 <p class="fu-lede">${esc(q.brief)}</p>
-<dl class="fu-facts"><div><dt>Votes</dt><dd><strong id="fu-quest-votes">${Number(q.votes) || 0}</strong></dd></div><div><dt>Verification checks</dt><dd id="fu-quest-checks">${Number(q.checks) || 0}</dd></div><div><dt>On Live</dt><dd>${q.streamer_username ? `<a href="${esc(q.stream_url)}" rel="noopener">@${esc(q.streamer_username)}</a>${live && live.live ? ' · live now' : ''}` : '—'}</dd></div><div><dt>Badge</dt><dd>${q.reward_badge ? esc(q.reward_badge) : 'paid on verification'}</dd></div></dl>
+<dl class="fu-facts"><div><dt>Votes</dt><dd><strong id="fu-quest-votes">${Number(q.votes) || 0}</strong></dd></div><div><dt>Verification checks</dt><dd id="fu-quest-checks">${Number(q.checks) || 0}</dd></div><div><dt>On Live</dt><dd>${q.streamer_username && q.stream_url ? `<a href="${esc(q.stream_url)}" rel="noopener">@${esc(q.streamer_username)}</a>${live && live.live ? ' · live now' : ''}` : '—'}</dd></div><div><dt>Badge</dt><dd>${q.reward_badge ? esc(q.reward_badge) : 'paid on verification'}</dd></div></dl>
 ${q.place_name ? `<p class="fu-muted">Place: ${esc(q.place_name)}${q.city ? `, ${esc(q.city)}` : ''}${q.accessible ? ' · accessible' : ''}</p>` : ''}</header>
 ${flash ? `<p class="fu-note" role="status">${esc(flash)}</p>` : ''}
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
@@ -329,7 +329,7 @@ ${v.place ? `<p class="fu-note">Planning a visit to ${esc(v.place)}${v.place_url
 <label class="fu-field"><span>Voting closes (optional)</span><input name="closes_at" type="datetime-local" value="${esc(v.closes_at || '')}"></label>
 <label class="fu-field"><span>Time zone</span><input name="timezone" type="text" maxlength="80" value="${esc(v.timezone || 'UTC')}" placeholder="America/Los_Angeles" data-auto></label></div>
 <div class="fu-cols fu-cols-2"><label class="fu-field"><span>Who can see it?</span><select name="visibility"><option value="unlisted"${v.visibility === 'unlisted' ? ' selected' : ''}>Anyone with the link</option><option value="public"${v.visibility === 'public' ? ' selected' : ''}>Public</option><option value="hidden"${v.visibility === 'hidden' ? ' selected' : ''}>Only me</option></select></label>
-<label class="fu-field"><span>Also take votes in a Live chat (optional)</span><input name="chat_username" type="text" maxlength="64" value="${esc(v.chat_username || '')}" placeholder="a channel name, like yours"></label></div>
+<label class="fu-check"><input name="use_channel_chat" type="checkbox" value="1"${v.use_channel_chat === '1' ? ' checked' : ''}> Also take votes in your linked Live chat</label></div>
 <fieldset class="fu-options"><legend>Options</legend>
 ${opts.map((o, i) => `<div class="fu-cols fu-cols-opt"><label class="fu-field"><span>Option ${i + 1}${i === 0 ? '' : ' (optional)'}</span><input name="option${i + 1}_title" type="text" maxlength="120" value="${esc(o)}" placeholder="${i === 0 ? 'The mural walk' : ''}"></label><label class="fu-field"><span>Option ${i + 1} date and time (optional)</span><input name="option${i + 1}_starts_at" type="datetime-local" value="${esc(v[`option${i + 1}_starts_at`] || '')}"></label></div>`).join('')}
 </fieldset>

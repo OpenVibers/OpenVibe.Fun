@@ -22,6 +22,8 @@ const { parseCommand } = require('../server/chat-sync');
     try {
         const ada = t.network.addUser('ada');
         const kim = t.network.addUser('kim');
+        const bo = t.network.addUser('bo');
+        for (const name of ['zoe', 'li', 'max']) t.network.addUser(name);
         let board = null;
         let quest = null;
         await check('a first read creates the chat vote and the chat suggestion', async () => {
@@ -68,9 +70,9 @@ const { parseCommand } = require('../server/chat-sync');
             assert.strictEqual(v.json().verification, 'chat');
         });
 
-        await check('a plan chat vote is one per public chat username and is idempotent', async () => {
+        await check('a plan chat vote is one per immutable chat author and is idempotent', async () => {
             const future = new Date(Date.now() + 172_800_000).toISOString();
-            const p = await t.get('/api/v1/plans', { as: kim, json: { title: 'Friday plan', starts_at: future, timezone: 'UTC', visibility: 'public', chat_username: 'ada', options: [{ title: 'Mural walk' }, { title: 'Bowling' }] } });
+            const p = await t.get('/api/v1/plans', { as: ada, json: { title: 'Friday plan', starts_at: future, timezone: 'UTC', visibility: 'public', chat_username: 'ada', options: [{ title: 'Mural walk' }, { title: 'Bowling' }] } });
             assert.strictEqual(p.status, 201, p.text);
             const plan = p.json();
             t.upstreams.addMessage({ id: 300, username: 'bo', channel: 'ada', message: `!plan vote ${plan.slug} 2`, is_deleted: 0, timestamp: '2026-10-28 11:10:00' });
@@ -81,6 +83,28 @@ const { parseCommand } = require('../server/chat-sync');
             const again = await t.ctx.chatSync.runOnce();
             assert.strictEqual(again.messages, 0);
             assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*)::int FROM fun_plan_votes WHERE plan_id = $1', [plan.id])), 1);
+        });
+
+        await check('a renamed creator retains the board and a renamed voter still has one vote', async () => {
+            t.upstreams.renameChannel(ada.subject, 'adadev');
+            const old = await t.get('/api/v1/quests/boards', { as: ada, json: { live_username: 'ada', title: 'Stale form' } });
+            assert.strictEqual(old.status, 409);
+            const b = await t.get('/api/v1/quests/boards', { as: ada, json: { title: 'After rename' } });
+            assert.strictEqual(b.status, 201, b.text);
+            const q = await t.get(`/api/v1/quests/boards/${b.json().id}/suggest`, { as: kim, json: { title: 'Take a photo of a bench' } });
+            assert.strictEqual(q.status, 201, q.text);
+            assert.strictEqual(q.json().stream_url, `https://openvibe.live/u/${ada.subject}`);
+            for (const [i, author] of ['kim', 'kimdev'].entries()) {
+                t.upstreams.addMessage({ id: 320 + i, username: author, subject: kim.subject, channel_subject: ada.subject, message: `!quest vote ${q.json().slug}` });
+                await t.ctx.chatSync.runOnce();
+            }
+            assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*) FROM fun_quest_votes WHERE quest_id = $1', [q.json().id])), 1);
+            const b2 = await t.get('/api/v1/quests/boards', { as: bo, json: { title: 'Other channel' } });
+            assert.strictEqual(b2.status, 201, b2.text);
+            t.upstreams.renameChannel(bo.subject, 'ada');
+            t.upstreams.addMessage({ id: 330, username: 'bo', subject: bo.subject, channel_subject: bo.subject, message: `!quest vote ${q.json().slug}` });
+            assert.strictEqual((await t.ctx.chatSync.runOnce()).votes, 0);
+            assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*) FROM fun_quest_votes WHERE quest_id = $1', [q.json().id])), 1);
         });
 
         await check('an unsafe or deleted chat suggestion writes no quest', async () => {

@@ -76,7 +76,7 @@ cookie or a Network user token; a signed-in write from the cookie must come from
 **Not needed in v1:** no Live, Chat, Today, Quest, Media or AI service token. The Today write uses the signed-in
 person's own Network token, and the guide reads public OSM/Ticketmaster endpoints. The Search relay uses
 `search.document.write` (held); a future streamer-ownership proof could use a Live capability, but v1 checks the Network
-username against the public Live channel.
+immutable Network account against the linked public Live channel.
 
 ## API
 
@@ -92,7 +92,7 @@ gets per-actor minute/hour limits (`FUN_LIMITS_MINUTE`, `FUN_LIMITS_HOUR`).
 | `GET /quests/ideas` | the safe starter deck (curated in code, not model output) |
 | `GET /quests/boards/:id` | one board and its suggestions (the share link; noindex) |
 | `GET /quests/:slug` | one quest, its vote count, chat-check count and the viewer's vote |
-| `POST /quests/boards` | a streamer opens a board; the Network username must match the public Live channel |
+| `POST /quests/boards` | a streamer opens a board; the signed-in account must own a linked public Live channel |
 | `POST /quests/boards/:id/suggest` | a signed-in suggestion, safety-filtered before it is stored |
 | `POST /quests/boards/:id/idea` | owner/staff adds one unused safe idea from the deck |
 | `POST /quests/:slug/vote` | one vote per person; a repeat is idempotent |
@@ -124,7 +124,7 @@ plan's own playful example ("get a stranger to beatbox") is allowed; "climb a br
 streamer can make a board accessible-only and cap the number of suggestions. The public page carries a report form;
 staff see the open reports and can hide the quest.
 
-Chat voting is read-only. A timer reads one page of the public `GET /api/chat/global/history?username=<channel>` and
+Chat voting is read-only. A timer reads one page of the public `GET /api/chat/channel/by-subject/<subject>/history` and
 applies at most one command per message id (`fun_chat_seen`):
 
 - `!quest vote <slug>`
@@ -132,7 +132,7 @@ applies at most one command per message id (`fun_chat_seen`):
 - `!quest verify <slug>` (after the streamer marks it completed)
 - `!plan vote <slug> <number>`
 
-No message text beyond a bounded command, no account and no token is stored; a chat voter is a one-way key of the public username, not a copy of it. A re-read of the same public page
+Only the bounded command, message ID and permanent author reference needed to apply and erase a vote are used, not credentials or private chat. A voter key is a one-way hash of the immutable author. A re-read of the same public page
 changes nothing. Under `FUN_DRILL` the timer is not started; tests call `runOnce()`.
 
 Verification by `via: "chat"` needs `FUN_QUEST_VERIFY_VOTES` distinct chat checks (default 3); a Network moderator
@@ -241,3 +241,9 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 - openvibe-shared: v4.459.0
 - openvibe-publishing: v1.7.0
 <!-- versions:end -->
+
+### Username rollout
+
+Deploy Live's immutable channel lookup and durable links and Chat's by-subject public history first. Drain old Fun workers before applying migrations 0004 and 0005 and starting the new version. Fun binds new boards and plans to the signed-in account’s own linked chat, and stores immutable authors internally for dedupe and account deletion. Unlinked actors do not vote in chat. Chat votes and suggestions stay read-only. Web voting is unchanged.
+
+Old quest boards that used their own chat follow the already recorded streamer subject; no name is re-resolved. Custom chat sources and old plan chat labels have no historical proof of ownership, so they stop collecting chat votes. Existing votes remain and web voting still works. In-flight plans can be recreated with a newly confirmed channel; do not backfill an old room from today's owner of its handle. Existing historical quest links switch to durable Live URLs when the board has a known owner, otherwise those links are removed. Query Search for any stale provenance until its documents are refreshed; disable stale username links before enabling rename. A rollback to the old Fun poller is unsafe after allowing renames.

@@ -9,9 +9,10 @@
  *   !quest verify <slug>          a check towards the chat quorum on a completed quest
  *   !plan vote <slug> <number>    one vote for option <number> on a group plan
  *
- * No message, account or token is written: a chat vote stores the public chat username, the message id and the
+ * No tokens or private messages are stored: a chat vote stores a hash of the immutable author, the message id and the
  * choice. The job does nothing under FUN_DRILL; tests call runOnce().
  */
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const { USERNAME_RE } = require('./store');
 
 const COMMAND_RE = /^!(quest|plan)\s+(vote|suggest|verify)\b\s*(.*)$/i;
@@ -56,11 +57,11 @@ function createChatSync({ config, s, store, upstreams, log = console, now = () =
 
     async function boardsToRead() {
         const rows = await s.db.many(
-            `SELECT DISTINCT chat_username FROM fun_quest_boards WHERE closes_at > now() - interval '1 day'
-             UNION SELECT DISTINCT chat_username FROM fun_plans WHERE status = 'voting' AND visibility <> 'hidden' AND chat_username IS NOT NULL
-             ORDER BY chat_username LIMIT 20`,
+            `SELECT DISTINCT chat_subject FROM fun_quest_boards WHERE chat_subject IS NOT NULL AND closes_at > now() - interval '1 day'
+             UNION SELECT DISTINCT chat_subject FROM fun_plans WHERE status = 'voting' AND visibility <> 'hidden' AND chat_subject IS NOT NULL
+             ORDER BY chat_subject LIMIT 20`,
         );
-        return rows.map((r) => r.chat_username).filter((u) => USERNAME_RE.test(String(u)));
+        return rows.map((r) => r.chat_subject).filter((u) => SUBJECT_RE.test(String(u)));
     }
 
     async function cursorFor(username) {
@@ -79,7 +80,7 @@ function createChatSync({ config, s, store, upstreams, log = console, now = () =
     /** Read one channel's public history and apply at most one command per new message. */
     async function readChannel(username) {
         const afterId = await cursorFor(username);
-        const page = await upstreams.chatHistory({ username, afterId, limit: config.quests.syncLimit });
+        const page = await upstreams.chatHistory({ subject: username, afterId, limit: config.quests.syncLimit });
         const messages = Array.isArray(page.messages) ? page.messages : [];
         const out = { messages: messages.length, votes: 0, suggestions: 0, checks: 0, planVotes: 0 };
         let lastId = afterId;
@@ -90,27 +91,27 @@ function createChatSync({ config, s, store, upstreams, log = console, now = () =
             if (newer(messageId, lastId)) lastId = messageId;
             if (Number(msg.is_deleted) === 1) continue;
             const seen = await s.db.maybe(
-                'INSERT INTO fun_chat_seen (chat_username, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING message_id',
+                'INSERT INTO fun_chat_seen (chat_username, message_id) SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM fun_chat_seen WHERE message_id = $2) ON CONFLICT DO NOTHING RETURNING message_id',
                 [username, messageId],
             );
             if (!seen) continue;
             const command = parseCommand(msg.message, msg.username);
-            if (!command) continue;
-            const chatUsername = String(msg.username).slice(0, 64);
+            if (!command || !SUBJECT_RE.test(msg.subject)) continue;
+            const author = { chatAuthor: msg.subject, chatChannel: username };
             if (command.kind === 'quest' && command.verb === 'vote') {
-                const out2 = await store.castQuestVote({ slug: command.slug, chatUsername, via: 'chat', chatMessageId: messageId });
+                const out2 = await store.castQuestVote({ slug: command.slug, ...author, via: 'chat', chatMessageId: messageId });
                 if (out2.ok) out.votes++;
             } else if (command.kind === 'quest' && command.verb === 'suggest') {
                 const boards = await store.openBoardsForChat(username);
                 if (boards.length) {
-                    const out2 = await store.createSuggestion({ boardId: boards[0].id, chatUsername, title: command.text, brief: command.text, category: 'near_me', source: 'chat', accessible: false });
+                    const out2 = await store.createSuggestion({ boardId: boards[0].id, ...author, title: command.text, brief: command.text, category: 'near_me', source: 'chat', accessible: false });
                     if (out2.ok) out.suggestions++;
                 }
             } else if (command.kind === 'quest' && command.verb === 'verify') {
-                const out2 = await store.recordQuestCheck({ slug: command.slug, chatUsername, via: 'chat', chatMessageId: messageId });
+                const out2 = await store.recordQuestCheck({ slug: command.slug, ...author, via: 'chat', chatMessageId: messageId });
                 if (out2.ok) out.checks++;
             } else if (command.kind === 'plan' && command.verb === 'vote') {
-                const out2 = await store.castPlanVote({ slug: command.slug, chatUsername, position: command.position, via: 'chat', chatMessageId: messageId });
+                const out2 = await store.castPlanVote({ slug: command.slug, ...author, position: command.position, via: 'chat', chatMessageId: messageId });
                 if (out2.ok) out.planVotes++;
             }
         }
@@ -130,7 +131,7 @@ function createChatSync({ config, s, store, upstreams, log = console, now = () =
                     total.messages += out.messages; total.votes += out.votes; total.suggestions += out.suggestions; total.checks += out.checks; total.planVotes += out.planVotes;
                 } catch (err) {
                     total.errors++;
-                    log.warn(`[OpenVibe.Fun] chat read for @${username} failed: ${(err && err.message) || err}`);
+                    log.warn(`[OpenVibe.Fun] chat read for ${username} failed: ${(err && err.message) || err}`);
                 }
             }
         } finally { running = false; }

@@ -149,16 +149,12 @@ function createApi(ctx) {
     r.post('/quests/boards', requirePerson, async (req, res) => {
         const p = req.principal;
         const b = req.body && typeof req.body === 'object' ? req.body : {};
-        const liveUsername = String(b.live_username || p.username || '').trim();
-        if (!liveUsername) return invalid(res, 'live_username is required', 'live_username');
         let channel;
-        try { channel = await upstreams.liveChannel(liveUsername); } catch (err) { return problem(res, err.status || 502, err.code || 'fun.live.unavailable', err.message); }
-        if (!channel.found) return problem(res, 404, 'fun.channel_not_found', 'No OpenVibe.Live channel has that username.');
-        if (!p.username || String(p.username).toLowerCase() !== String(channel.username).toLowerCase()) {
-            return problem(res, 403, 'fun.streamer_username', 'The signed-in Network username must match the Live channel it opens a board for.');
-        }
+        try { channel = await upstreams.liveChannel(p.subject, { fresh: true }); } catch (err) { return problem(res, err.status || 502, err.code || 'fun.live.unavailable', err.message); }
+        if (!channel.found) return problem(res, 404, 'fun.channel_not_found', 'Your account does not have a linked public Live channel.');
+        if ([b.live_username, b.chat_username].some((hint) => hint && String(hint).toLowerCase() !== channel.username.toLowerCase())) return problem(res, 409, 'fun.channel_changed', 'Use your current linked channel or leave the username blank.', 'live_username');
         const out = await store.createBoard({
-            streamerSubject: p.subject, title: b.title, liveUsername: channel.username, chatUsername: b.chat_username || channel.username,
+            streamerSubject: p.subject, title: b.title, liveUsername: channel.username, chatUsername: channel.username, chatSubject: channel.subject,
             city: b.city, lat: b.lat, lon: b.lon, accessibleOnly: bool(b.accessible_only), maxSuggestions: b.max_suggestions, closesAt: b.closes_at, timezone: b.timezone,
         });
         if (!out.ok) return refuse(res, out);
@@ -266,10 +262,18 @@ function createApi(ctx) {
 
     r.post('/plans', requirePerson, async (req, res) => {
         const b = req.body && typeof req.body === 'object' ? req.body : {};
+        let chat = null;
+        if (b.chat_username || b.use_channel_chat === true) {
+            try { chat = await upstreams.liveChannel(req.principal.subject, { fresh: true }); }
+            catch (err) { return problem(res, err.status || 502, err.code || 'fun.live.unavailable', err.message); }
+            if (!chat.found || (b.chat_username && String(b.chat_username).toLowerCase() !== chat.username.toLowerCase())) {
+                return problem(res, 409, 'fun.channel_changed', 'Use your own linked Live channel for chat votes.', 'chat_username');
+            }
+        }
         const out = await store.createPlan({
             ownerSubject: req.principal.subject, ownerUsername: req.principal.username,
             title: b.title, summary: b.summary, city: b.city, lat: b.lat, lon: b.lon, timezone: b.timezone,
-            startsAt: b.starts_at, closesAt: b.closes_at, visibility: b.visibility, chatUsername: b.chat_username,
+            startsAt: b.starts_at, closesAt: b.closes_at, visibility: b.visibility, chatUsername: chat?.username, chatSubject: chat?.subject,
             options: Array.isArray(b.options) ? b.options : [],
         });
         if (!out.ok) return refuse(res, out);
