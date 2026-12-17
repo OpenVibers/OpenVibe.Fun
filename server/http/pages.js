@@ -149,8 +149,7 @@ function createPageRoutes(ctx) {
     r.get('/quests/boards/:id', async (req, res) => {
         const out = await store.boardPage(String(req.params.id || ''));
         if (!out) return notFound(req, res);
-        const rawBoard = await store.boardById(String(req.params.id || ''));
-        const mine = Boolean(signedIn(req) && rawBoard && rawBoard.streamer_subject === req.viewer.subject);
+        const mine = Boolean(signedIn(req) && out.board.streamer_subject === req.viewer.subject);
         const live = await liveOf(out.board.streamer_subject);
         return page(req, res, {
             index: false, agentLayer: true, title: out.board.title,
@@ -168,10 +167,9 @@ function createPageRoutes(ctx) {
         if (!out.ok) {
             const pageOut = await store.boardPage(String(req.params.id || ''));
             if (!pageOut) return notFound(req, res);
-            const rawBoard = await store.boardById(String(req.params.id || ''));
             return page(req, res, {
                 index: false, title: 'Suggest a challenge',
-                body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.streamer_subject), signedIn: true, mine: Boolean(rawBoard && rawBoard.streamer_subject === req.viewer.subject), staff: staffViewer(req), problem: out.message })),
+                body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.streamer_subject), signedIn: true, mine: pageOut.board.streamer_subject === req.viewer.subject, staff: staffViewer(req), problem: out.message })),
             }, out.status || 400);
         }
         return res.redirect(303, `/quests/boards/${encodeURIComponent(out.quest.board_id)}?saved=1`);
