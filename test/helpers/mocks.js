@@ -38,7 +38,7 @@ function signJwt(claims, privateKey) {
     return `${input}.${crypto.sign('RSA-SHA256', Buffer.from(input), privateKey).toString('base64url')}`;
 }
 
-async function startNetwork() {
+async function startNetwork({ onUser = () => {} } = {}) {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
     const publicPem = publicKey.export({ type: 'spki', format: 'pem' });
     const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
@@ -50,7 +50,7 @@ async function startNetwork() {
 
     function addUser(username, { role = 'user' } = {}) {
         const u = { id: nextUserId++, subject: ids.newId('user'), username, display_name: username, role };
-        st.users.set(u.id, u); st.byUsername.set(username, u);
+        st.users.set(u.id, u); st.byUsername.set(username, u); onUser(u);
         return u;
     }
     function userToken(u, { ttl = 3600, iat = null } = {}) {

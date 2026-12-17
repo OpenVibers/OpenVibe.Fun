@@ -9,8 +9,8 @@
  * A public quest or a shared group plan is the community's record, not only one person's row: on deletion the
  * owner/subject column becomes NULL (the authorless record stays) and every personal row is deleted. That is why
  * fun_quests/fun_quest_boards/fun_plans/fun_plan_options are anonymize, while votes, checks, badges, rewards and
- * reports are delete. No table holds a token. A chat vote/suggestion is keyed by a one-way hash of the public chat
- * username, not a Network subject, so it has no account to export or erase.
+ * reports are delete. No table holds a token. New chat entries keep a durable internal author for export/erasure. Legacy hashed names
+ * remain unassigned; they cannot be reliably tied to a Network account.
  */
 const { createAccountData, TOPICS } = require('openvibe-sdk/account-data');
 
@@ -43,6 +43,9 @@ function create({ db, log = console } = {}) {
         extraErase: async (t, subjects) => {
             for (const subject of subjects) {
                 const id = String(subject).replace(/^user:/, '');
+                await t.exec("UPDATE fun_quest_boards SET chat_subject = NULL WHERE chat_subject = $1", [id]);
+                await t.exec("UPDATE fun_plans SET chat_subject = NULL WHERE chat_subject = $1", [id]);
+                await t.exec("UPDATE fun_quests SET stream_url = 'https://openvibe.live/', streamer_username = 'deleted', chat_username = 'deleted' WHERE stream_url = 'https://openvibe.live/u/' || $1", [id]);
                 await t.exec("DELETE FROM share_members WHERE service='fun' AND subject->>'id' = $1", [id]);
                 await t.exec("DELETE FROM share_transfers WHERE service='fun' AND (from_subject->>'id' = $1 OR to_subject->>'id' = $1)", [id]);
                 await t.exec("DELETE FROM share_access_requests WHERE service='fun' AND subject->>'id' = $1", [id]);

@@ -24,8 +24,8 @@ for (const m of ['log', 'info', 'warn', 'error']) {
 }
 
 async function boot(opts = {}) {
-    const network = await startNetwork(opts.network || {});
     const upstreams = await startUpstreams(opts.upstreams || {});
+    const network = await startNetwork({ ...(opts.network || {}), onUser: (u) => upstreams.register(u) });
     const env = {
         NODE_ENV: 'test', PORT: '0', BASE_URL: 'https://openvibe.fun', TRUST_PROXY: '1',
         OV_NETWORK_URL: network.url, OV_NETWORK_INTERNAL_URL: network.url,

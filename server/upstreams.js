@@ -3,8 +3,8 @@
 /**
  * The public reads and the one person-authorized write Fun makes outside itself. No service grant is used here:
  *
- *   OpenVibe.Live  GET /api/streams/channel/:username/live   public channel + whether it is live now
- *   OpenVibe.Chat  GET /api/chat/global/history?username=…   public history; Fun reads `!quest`/`!plan` commands,
+ *   OpenVibe.Live  GET /api/streams/channel/by-subject/:subject_id   public channel + whether it is live now
+ *   OpenVibe.Chat  GET /api/chat/channel/by-subject/:subject_id/history   public history; Fun reads `!quest`/`!plan` commands,
  *                                                             it never posts a message
  *   OpenVibe.Today POST /api/v1/events                       called with the viewer's own Network token as a Bearer
  *                                                             when they press "Add to Today"; no service token
@@ -12,6 +12,7 @@
  * A 404 from Live means no such channel. A failure is a typed upstream error, never cached, and no token or body is
  * logged.
  */
+const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 
 class UpstreamError extends Error {
@@ -43,17 +44,17 @@ function createUpstreams({ config, fetchImpl = globalThis.fetch, now = () => Dat
      * The public Live channel. A channel that does not exist answers { found:false }; a live one carries the first
      * stream's title and viewer count. The answer is kept in memory for 30 s; a failure is not kept.
      */
-    async function liveChannel(username) {
-        const name = String(username || '').trim();
-        if (!USERNAME_RE.test(name)) throw new UpstreamError('fun.live.invalid', 'a Live username is required', { status: 422 });
-        const key = name.toLowerCase();
+    async function liveChannel(identity, { fresh = false } = {}) {
+        const name = String(identity || '').trim();
+        if (!SUBJECT_RE.test(name)) throw new UpstreamError('fun.live.invalid', 'a Live account subject is required', { status: 422 });
+        const key = name;
         const hit = channels.get(key);
-        if (hit && now() - hit.at < 30_000) return { ...hit.value, cached: true };
-        const res = await call(`${base(live)}/api/streams/channel/${encodeURIComponent(name)}/live`);
+        if (!fresh && hit && now() - hit.at < 30_000) return { ...hit.value, cached: true };
+        const res = await call(`${base(live)}/api/streams/channel/by-subject/${encodeURIComponent(name)}?pollOnly=1`);
         if (res.status === 404) return { found: false, username: name };
         if (!res.ok) throw new UpstreamError('fun.live.unavailable', `OpenVibe.Live answered ${res.status}`);
         const data = await res.json().catch(() => null);
-        if (!data || !data.channel) throw new UpstreamError('fun.live.unavailable', 'OpenVibe.Live answered no channel');
+        if (!data || !data.channel || !SUBJECT_RE.test(data.channel.subject_id) || data.channel.subject_id !== name) throw new UpstreamError('fun.live.unavailable', 'OpenVibe.Live answered no channel');
         const streams = Array.isArray(data.streams) ? data.streams : [];
         const first = streams[0] || null;
         const value = {
@@ -64,24 +65,25 @@ function createUpstreams({ config, fetchImpl = globalThis.fetch, now = () => Dat
             live: streams.length > 0,
             title: first && typeof first.title === 'string' ? first.title.slice(0, 200) : null,
             viewers: first && Number.isFinite(Number(first.viewer_count)) ? Number(first.viewer_count) : null,
-            url: `https://openvibe.live/@${encodeURIComponent(String(data.channel.username || name))}`,
+            url: `https://openvibe.live/u/${encodeURIComponent(data.channel.subject_id)}`,
         };
-        channels.set(key, { at: now(), value });
-        if (channels.size > 500) for (const [k, v] of channels) if (now() - v.at > 10 * 60_000) channels.delete(k);
+        {
+            if (channels.size >= 500) channels.delete(channels.keys().next().value);
+            channels.set(key, { at: now(), value });
+        }
         return value;
     }
 
     /** One public page of a channel's chat history (oldest→newest when after_id is used). Never a write. */
-    async function chatHistory({ username, afterId = null, limit = 200 } = {}) {
-        const name = String(username || '').trim();
-        if (!USERNAME_RE.test(name)) throw new UpstreamError('fun.chat.invalid', 'a Chat username is required', { status: 422 });
-        const q = new URLSearchParams({ username: name, limit: String(Math.min(500, Math.max(1, Number(limit) || 200))) });
+    async function chatHistory({ subject, afterId = null, limit = 200 } = {}) {
+        if (!SUBJECT_RE.test(subject)) throw new UpstreamError('fun.chat.invalid', 'a Chat subject is required', { status: 422 });
+        const q = new URLSearchParams({ limit: String(Math.min(500, Math.max(1, Number(limit) || 200))) });
         if (afterId != null && afterId !== '') q.set('after_id', String(afterId));
-        const res = await call(`${base(chat)}/api/chat/global/history?${q.toString()}`);
+        const res = await call(`${base(chat)}/api/chat/channel/by-subject/${encodeURIComponent(subject)}/history?${q.toString()}`);
         if (res.status === 404) return { messages: [] };
         if (!res.ok) throw new UpstreamError('fun.chat.unavailable', `OpenVibe.Chat answered ${res.status}`);
         const data = await res.json().catch(() => null);
-        if (!data) throw new UpstreamError('fun.chat.unavailable', 'OpenVibe.Chat answered no JSON');
+        if (!data || data.channel_subject_id !== subject) throw new UpstreamError('fun.chat.unavailable', 'OpenVibe.Chat did not return the requested channel');
         return { messages: Array.isArray(data.messages) ? data.messages : [] };
     }
 

@@ -62,8 +62,9 @@ function createPageRoutes(ctx) {
     };
     const formValues = (body, fields) => Object.fromEntries(fields.map((f) => [f, body && body[f] != null ? String(body[f]) : '']));
 
-    async function liveOf(username) {
-        try { return await upstreams.liveChannel(username); } catch { return null; }
+    async function liveOf(subject) {
+        if (!subject) return null;
+        try { return await upstreams.liveChannel(subject); } catch { return null; }
     }
 
     // ── Home ─────────────────────────────────────────────────
@@ -131,17 +132,14 @@ function createPageRoutes(ctx) {
 
     r.post('/quests/boards', guard, async (req, res) => {
         const b = req.body || {};
-        const liveUsername = String(b.live_username || req.viewer.username || '').trim();
         let channel;
-        try { channel = await upstreams.liveChannel(liveUsername); } catch (err) {
-            return page(req, res, { title: 'Open a quest board', body: raw(views.questNew({ values: formValues(b, ['live_username', 'title', 'city', 'closes_at', 'max_suggestions', 'chat_username']), problem: err.message })) }, err.status || 502);
+        try { channel = await upstreams.liveChannel(req.viewer.subject, { fresh: true }); } catch (err) {
+            return page(req, res, { title: 'Open a quest board', body: raw(views.questNew({ values: formValues(b, ['title', 'city', 'closes_at', 'max_suggestions']), problem: err.message })) }, err.status || 502);
         }
-        if (!channel.found) return page(req, res, { title: 'Open a quest board', body: raw(views.questNew({ values: formValues(b, ['live_username', 'title', 'city', 'closes_at', 'max_suggestions', 'chat_username']), problem: 'No OpenVibe.Live channel has that username.' })) }, 404);
-        if (!req.viewer.username || String(req.viewer.username).toLowerCase() !== String(channel.username).toLowerCase()) {
-            return page(req, res, { title: 'Open a quest board', body: raw(views.questNew({ values: formValues(b, ['live_username', 'title', 'city', 'closes_at', 'max_suggestions', 'chat_username']), problem: 'The signed-in Network username must match the Live channel.' })) }, 403);
-        }
+        if (!channel.found) return page(req, res, { title: 'Open a quest board', body: raw(views.questNew({ values: formValues(b, ['title', 'city', 'closes_at', 'max_suggestions']), problem: 'Your account does not have a linked public Live channel.' })) }, 404);
+        if (b.chat_username && String(b.chat_username).toLowerCase() !== channel.username.toLowerCase()) return page(req, res, { title: 'Open a quest board', body: raw(views.questNew({ values: formValues(b, ['title', 'city', 'closes_at', 'max_suggestions']), problem: 'The board can only read your own channel chat.' })) }, 409);
         const out = await store.createBoard({
-            streamerSubject: req.viewer.subject, title: b.title, liveUsername: channel.username, chatUsername: b.chat_username || channel.username,
+            streamerSubject: req.viewer.subject, title: b.title, liveUsername: channel.username, chatUsername: channel.username, chatSubject: channel.subject,
             city: b.city, accessibleOnly: b.accessible_only === '1', maxSuggestions: b.max_suggestions, closesAt: b.closes_at, timezone: b.timezone,
         });
         if (!out.ok) return page(req, res, { title: 'Open a quest board', body: raw(views.questNew({ values: formValues(b, ['live_username', 'title', 'city', 'closes_at', 'max_suggestions', 'chat_username']), problem: out.message })) }, out.status || 400);
@@ -149,10 +147,10 @@ function createPageRoutes(ctx) {
     });
 
     r.get('/quests/boards/:id', async (req, res) => {
-        const out = await store.boardPage(String(req.params.id || ''), { forView: true });
+        const out = await store.boardPage(String(req.params.id || ''));
         if (!out) return notFound(req, res);
         const mine = Boolean(signedIn(req) && out.board.streamer_subject === req.viewer.subject);
-        const live = await liveOf(out.board.live_username);
+        const live = await liveOf(out.board.streamer_subject);
         return page(req, res, {
             index: false, agentLayer: true, title: out.board.title,
             body: raw(views.board({ board: out.board, quests: out.quests, live, signedIn: Boolean(signedIn(req)), mine, staff: staffViewer(req), flash: req.query.saved === '1' ? 'Saved.' : null })),
@@ -167,11 +165,11 @@ function createPageRoutes(ctx) {
             accessible: b.accessible === '1', source: 'suggestion',
         });
         if (!out.ok) {
-            const pageOut = await store.boardPage(String(req.params.id || ''), { forView: true });
+            const pageOut = await store.boardPage(String(req.params.id || ''));
             if (!pageOut) return notFound(req, res);
             return page(req, res, {
                 index: false, title: 'Suggest a challenge',
-                body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.live_username), signedIn: true, mine: pageOut.board.streamer_subject === req.viewer.subject, staff: staffViewer(req), problem: out.message })),
+                body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.streamer_subject), signedIn: true, mine: pageOut.board.streamer_subject === req.viewer.subject, staff: staffViewer(req), problem: out.message })),
             }, out.status || 400);
         }
         return res.redirect(303, `/quests/boards/${encodeURIComponent(out.quest.board_id)}?saved=1`);
@@ -203,7 +201,7 @@ function createPageRoutes(ctx) {
             }
             return notFound(req, res);
         }
-        const live = await liveOf(out.quest.streamer_username);
+        const live = await liveOf(out.board?.streamer_subject);
         return page(req, res, {
             index: out.quest.visibility === 'public', agentLayer: out.quest.visibility === 'public', cache: out.quest.visibility === 'public' ? PUBLIC_CACHE : null, head: SHARE_HEAD,
             title: out.quest.title,
@@ -295,10 +293,17 @@ function createPageRoutes(ctx) {
         const b = req.body || {};
         const options = [1, 2, 3].map((i) => ({ title: String(b[`option${i}_title`] || '').trim(), starts_at: b[`option${i}_starts_at`] || null,
             place_name: b.place || null, lat: b.lat || null, lon: b.lon || null })).filter((o) => o.title);
+        let chat = null;
+        if (b.use_channel_chat === '1' || b.chat_username) {
+            try { chat = await upstreams.liveChannel(req.viewer.subject, { fresh: true }); } catch {}
+            if (!chat?.found || (b.chat_username && String(b.chat_username).toLowerCase() !== chat.username.toLowerCase())) {
+                return page(req, res, { title: 'Start a group plan', body: raw(views.planNew({ values: b, problem: 'Use your own linked Live channel for chat votes, or turn off chat voting.' })) }, 409);
+            }
+        }
         const out = await store.createPlan({
             ownerSubject: req.viewer.subject, ownerUsername: req.viewer.username,
             title: b.title, summary: b.summary, city: b.city, lat: b.lat, lon: b.lon, timezone: b.timezone, startsAt: b.starts_at, closesAt: b.closes_at,
-            visibility: b.visibility, chatUsername: b.chat_username, options,
+            visibility: b.visibility, chatUsername: chat?.username, chatSubject: chat?.subject, options,
         });
         if (!out.ok) {
             const values = { ...formValues(b, ['title', 'summary', 'city', 'starts_at', 'closes_at', 'timezone', 'visibility', 'chat_username', 'place', 'place_url', 'lat', 'lon']) };
@@ -391,7 +396,7 @@ function createPageRoutes(ctx) {
         if (!out || out.quest.visibility !== 'public') { res.status(404).type('text/plain').send('No such public quest.'); return; }
         res.set('Cache-Control', 'no-store');
         res.set('X-Robots-Tag', 'noindex, nofollow');
-        const live = await liveOf(out.quest.streamer_username);
+        const live = await liveOf(out.board?.streamer_subject);
         return res.type('html').send(views.overlay({ q: out.quest, votes: out.quest.votes, live }));
     });
 

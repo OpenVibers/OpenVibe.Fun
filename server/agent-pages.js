@@ -14,8 +14,9 @@ function createAgentPages(ctx) {
     const base = () => String(config.baseUrl).replace(/\/+$/, '');
     const page = (path, o) => ({ html: renderPage({ viewer: { kind: 'anonymous' }, config, path, agentLayer: true, ...o }), title: o.title });
 
-    async function liveOf(username) {
-        try { return await upstreams.liveChannel(username); } catch { return null; }
+    async function liveOf(subject) {
+        if (!subject) return null;
+        try { return await upstreams.liveChannel(subject); } catch { return null; }
     }
 
     async function home() {
@@ -90,9 +91,9 @@ function createAgentPages(ctx) {
         if (boardMatch) {
             let id;
             try { id = decodeURIComponent(boardMatch[1]); } catch { return null; }
-            const out = await store.boardPage(id, { forView: true });
+            const out = await store.boardPage(id);
             if (!out) return null;
-            const live = await liveOf(out.board.live_username);
+            const live = await liveOf(out.board.streamer_subject);
             return page(p, {
                 index: false, title: out.board.title,
                 body: raw(views.board({ board: out.board, quests: out.quests, live, signedIn: false, mine: false, staff: false, flash: null })),
@@ -104,7 +105,7 @@ function createAgentPages(ctx) {
             try { slug = decodeURIComponent(questMatch[1]); } catch { return null; }
             const out = await store.questForPage(slug, { subject: null, staff: false });
             if (!out || out.quest.visibility !== 'public') return null;
-            const live = await liveOf(out.quest.streamer_username);
+            const live = await liveOf(out.board?.streamer_subject);
             return page(p, {
                 index: true, title: out.quest.title, description: out.quest.brief.slice(0, 160),
                 jsonLd: [seo.jsonLd.webPage({ name: out.quest.title, url: `${base()}/q/${out.quest.slug}`, description: out.quest.brief.slice(0, 160), siteUrl: base() })],

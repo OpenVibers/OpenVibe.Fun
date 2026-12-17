@@ -24,14 +24,14 @@ const REPORT_KINDS = Object.freeze(['safety', 'spam', 'other']);
 const iso = (v) => (v == null ? null : (v instanceof Date ? v.toISOString() : String(v)));
 const num = (v) => (v == null ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
 const clean = (v, max = 1000) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-/** A chat voter is a one-way key, not the public username: distinct, idempotent and not a new copy of the name. */
-const chatVoter = (username) => `chat:${crypto.createHash('sha256').update(`fun-chat:${String(username)}`).digest('hex').slice(0, 32)}`;
+/** A chat voter is a one-way key derived from immutable identity, not a public username: distinct, idempotent and not a new copy of the name. */
+const chatVoter = (subject) => `chat:${crypto.createHash('sha256').update(`fun-chat:${String(subject)}`).digest('hex').slice(0, 32)}`;
 const refusal = (status, code, message, field) => ({ ok: false, status, code, message, ...(field ? { field } : {}) });
 
 function wireBoard(row) {
     if (!row) return null;
     return {
-        id: row.id, title: row.title, live_username: row.live_username, chat_username: row.chat_username,
+        id: row.id, title: row.title, streamer_subject: SUBJECT_RE.test(row.streamer_subject) ? row.streamer_subject : null, live_username: row.live_username, chat_username: row.chat_username,
         city: row.city || null, lat: num(row.lat), lon: num(row.lon),
         accessible_only: Boolean(row.accessible_only), max_suggestions: Number(row.max_suggestions) || 30,
         status: row.status, accepted_quest_id: row.accepted_quest_id || null,
@@ -45,7 +45,7 @@ function wireQuest(row, extra = {}) {
         id: row.id, slug: row.slug, board_id: row.board_id, title: row.title, brief: row.brief,
         category: row.category, source: row.source, status: row.status, visibility: row.visibility,
         city: row.city || null, lat: num(row.lat), lon: num(row.lon), place_name: row.place_name || null,
-        accessible: Boolean(row.accessible), streamer_username: row.streamer_username, stream_url: row.stream_url,
+        accessible: Boolean(row.accessible), streamer_username: row.streamer_username, stream_url: row.stream_url === 'https://openvibe.live/' ? null : row.stream_url,
         revision: Number(row.revision) || 1,
         accepted_at: iso(row.accepted_at), completed_at: iso(row.completed_at), verified_at: iso(row.verified_at),
         verification: row.verification || null, reward_badge: row.reward_badge || null, reward_coins: Number(row.reward_coins) || 0,
@@ -61,7 +61,7 @@ function wirePlan(row, extra = {}) {
         city: row.city || null, lat: num(row.lat), lon: num(row.lon),
         timezone: row.timezone, starts_at: iso(row.starts_at), closes_at: iso(row.closes_at),
         status: row.status, winner_option_id: row.winner_option_id || null, visibility: row.visibility,
-        chat_username: row.chat_username || null, owner_username: row.owner_username || null,
+        chat_username: row.chat_subject ? row.chat_username : null, owner_username: row.owner_username || null,
         revision: Number(row.revision) || 1, created_at: iso(row.created_at), updated_at: iso(row.updated_at),
         ...extra,
     };
@@ -186,7 +186,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     }
 
     // ── Quest boards and suggestions ─────────────────────────
-    async function createBoard({ streamerSubject, title, liveUsername, chatUsername, city = null, lat = null, lon = null, accessibleOnly = false, maxSuggestions = null, closesAt = null, timezone = null }) {
+    async function createBoard({ streamerSubject, title, liveUsername, chatUsername, chatSubject = null, city = null, lat = null, lon = null, accessibleOnly = false, maxSuggestions = null, closesAt = null, timezone = null }) {
         if (!SUBJECT_RE.test(String(streamerSubject || ''))) return refusal(403, 'fun.person_required', 'A board belongs to a signed-in person.');
         if (!USERNAME_RE.test(String(liveUsername || ''))) return refusal(400, 'fun.quest.invalid', 'live_username is required', 'live_username');
         if (!USERNAME_RE.test(String(chatUsername || ''))) return refusal(400, 'fun.quest.invalid', 'chat_username is required', 'chat_username');
@@ -202,9 +202,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         const max = Math.min(100, Math.max(1, Number(maxSuggestions) || questConfig.maxSuggestions || 30));
         const id = s.newId('qbd');
         const row = await db.maybe(
-            `INSERT INTO fun_quest_boards (id, streamer_subject, live_username, chat_username, title, city, lat, lon, accessible_only, max_suggestions, status, opens_at, closes_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'open', now(), $11::timestamptz) RETURNING *`,
-            [id, streamerSubject, String(liveUsername), String(chatUsername), t, cityName, la, lo, Boolean(accessibleOnly), max, close.toISOString()],
+            `INSERT INTO fun_quest_boards (id, streamer_subject, live_username, chat_username, chat_subject, title, city, lat, lon, accessible_only, max_suggestions, status, opens_at, closes_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'open', now(), $12::timestamptz) RETURNING *`,
+            [id, streamerSubject, String(liveUsername), String(chatUsername), SUBJECT_RE.test(chatSubject) ? chatSubject : null, t, cityName, la, lo, Boolean(accessibleOnly), max, close.toISOString()],
         );
         return { ok: true, board: wireBoard(row) };
     }
@@ -214,14 +214,13 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return rows.map(wireBoard);
     }
 
-    async function boardPage(id, { forView = false } = {}) {
+    async function boardPage(id) {
         const board = await boardById(id);
         if (!board) return null;
         const rows = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
         const counts = await voteCounts(rows.map((r) => r.id));
         return {
-            // The view needs the owner to verify Live's display label. Don't widen the JSON API.
-            board: forView ? { ...wireBoard(board), streamer_subject: board.streamer_subject } : wireBoard(board),
+            board: wireBoard(board),
             quests: rows.map((r) => wireQuest(r, { votes: counts[r.id] || 0 })),
         };
     }
@@ -234,12 +233,12 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return rows.map((r) => wireQuest(r, { votes: counts[r.id] || 0 }));
     }
 
-    async function openBoardsForChat(chatUsername) {
-        const rows = await db.many("SELECT * FROM fun_quest_boards WHERE status = 'open' AND closes_at > now() AND lower(chat_username) = lower($1) ORDER BY created_at ASC LIMIT 20", [String(chatUsername || '')]);
+    async function openBoardsForChat(chatSubject) {
+        const rows = await db.many("SELECT * FROM fun_quest_boards WHERE status = 'open' AND closes_at > now() AND chat_subject = $1 ORDER BY created_at ASC LIMIT 20", [String(chatSubject || '')]);
         return rows.map(wireBoard);
     }
 
-    async function createSuggestion({ boardId, subject = null, chatUsername = null, title, brief = null, category = 'near_me', placeName = null, lat = null, lon = null, accessible = false, source = 'suggestion' }) {
+    async function createSuggestion({ boardId, subject = null, chatAuthor = null, chatChannel = null, title, brief = null, category = 'near_me', placeName = null, lat = null, lon = null, accessible = false, source = 'suggestion' }) {
         const checked = safety.checkSuggestion({ title, brief: brief || title });
         if (!checked.ok) return checked;
         const cat = safety.checkCategory(category);
@@ -256,7 +255,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             const n = Number(await t.value('SELECT COUNT(*)::int AS n FROM fun_quests WHERE board_id = $1', [board.id])) || 0;
             if (n >= Number(board.max_suggestions)) return refusal(409, 'fun.board_full', 'This board has all the suggestions it takes.');
             if (board.accessible_only && !accessible) return refusal(422, 'fun.quest.accessible_only', 'This board only takes accessible activities.', 'accessible');
-            if (source === 'chat' && !USERNAME_RE.test(String(chatUsername || ''))) return refusal(400, 'fun.quest.invalid', 'a chat suggestion needs its public username', 'chat_username');
+            if (source === 'chat' && (!SUBJECT_RE.test(chatAuthor) || !chatChannel || board.chat_subject !== chatChannel)) return refusal(400, 'fun.quest.invalid', 'a chat suggestion needs its authorized channel and author');
             const slug = await uniqueSlug(checked.title, t);
             const id = s.newId('qst');
             const row = await t.maybe(
@@ -265,8 +264,8 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
                  VALUES ($1, $2, $3, $4, $5, $6, $7, 'suggested', 'unlisted', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 1, 0) RETURNING *`,
                 [id, board.id, slug, checked.title, checked.brief, cat.value, source, board.city || null, la == null ? board.lat : la,
                     lo == null ? board.lon : lo, placeName ? clean(placeName, 200) : null, Boolean(accessible),
-                    board.live_username, board.chat_username, `https://openvibe.live/@${encodeURIComponent(board.live_username)}`,
-                    subject && SUBJECT_RE.test(String(subject)) ? subject : null, chatUsername ? chatVoter(chatUsername).slice(5) : null],
+                    board.live_username, board.chat_username, `https://openvibe.live/u/${encodeURIComponent(board.streamer_subject)}`,
+                    SUBJECT_RE.test(chatAuthor) ? chatAuthor : subject && SUBJECT_RE.test(String(subject)) ? subject : null, chatAuthor ? chatVoter(chatAuthor).slice(5) : null],
             );
             // Its share row starts at the suggestion's own word (unlisted -> Anyone with the link).
             if (sharing) await sharing.registerSystem('quest', slug, board.streamer_subject, row.visibility, t);
@@ -274,40 +273,42 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         });
     }
 
-    async function castQuestVote({ slug, subject = null, chatUsername = null, via = 'web', chatMessageId = null }) {
+    async function castQuestVote({ slug, subject = null, chatAuthor = null, chatChannel = null, via = 'web', chatMessageId = null }) {
         if (via !== 'web' && via !== 'chat') return refusal(400, 'fun.quest.invalid', 'via must be web or chat', 'via');
         const voter = via === 'chat'
-            ? (chatUsername && USERNAME_RE.test(String(chatUsername)) ? chatVoter(chatUsername) : null)
+            ? (SUBJECT_RE.test(chatAuthor) ? chatVoter(chatAuthor) : null)
             : (subject && SUBJECT_RE.test(String(subject)) ? subject : null);
         if (!voter) return refusal(403, 'fun.person_required', 'A vote needs a signed-in person or a public chat username.');
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
             if (!quest || quest.visibility === 'hidden' || quest.status === 'hidden' || quest.status === 'rejected') return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            if (via === 'chat' && (!chatChannel || (await boardById(quest.board_id, t))?.chat_subject !== chatChannel)) return refusal(404, 'fun.quest_not_found', 'No such quest in this channel.');
             if (quest.status === 'verified') return refusal(409, 'fun.quest_closed', 'A verified quest no longer takes votes.');
             await t.exec(
                 `INSERT INTO fun_quest_votes (quest_id, voter, subject, via, chat_message_id, created_at, updated_at)
                  VALUES ($1, $2, $3, $4, $5, now(), now())
                  ON CONFLICT (quest_id, voter) DO UPDATE SET via = EXCLUDED.via, subject = EXCLUDED.subject,
                    chat_message_id = COALESCE(EXCLUDED.chat_message_id, fun_quest_votes.chat_message_id), updated_at = now()`,
-                [quest.id, voter, via === 'web' ? subject : null, via, chatMessageId ? String(chatMessageId).slice(0, 80) : null],
+                [quest.id, voter, via === 'web' ? subject : chatAuthor, via, chatMessageId ? String(chatMessageId).slice(0, 80) : null],
             );
             const counts = await countsForQuest(quest.id, t);
             return { ok: true, quest_id: quest.id, slug: quest.slug, votes: counts.votes, voter };
         });
     }
 
-    async function recordQuestCheck({ slug, subject = null, chatUsername = null, via = 'chat', chatMessageId = null }) {
+    async function recordQuestCheck({ slug, subject = null, chatAuthor = null, chatChannel = null, via = 'chat', chatMessageId = null }) {
         const voter = via === 'moderator' && subject ? `staff:${String(subject).slice(0, 64)}`
-            : (via === 'chat' && chatUsername && USERNAME_RE.test(String(chatUsername)) ? chatVoter(chatUsername) : null);
+            : (via === 'chat' && SUBJECT_RE.test(chatAuthor) ? chatVoter(chatAuthor) : null);
         if (!voter) return refusal(403, 'fun.person_required', 'A verification check needs a moderator or a public chat username.');
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
             if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            if (via === 'chat' && (!chatChannel || (await boardById(quest.board_id, t))?.chat_subject !== chatChannel)) return refusal(404, 'fun.quest_not_found', 'No such quest in this channel.');
             if (quest.status !== 'completed' && quest.status !== 'verified') return refusal(409, 'fun.quest_not_completed', 'A quest is checked only after the streamer marks it completed.');
             await t.exec(
                 `INSERT INTO fun_quest_checks (quest_id, voter, subject, via, chat_message_id, created_at)
                  VALUES ($1, $2, $3, $4, $5, now()) ON CONFLICT (quest_id, voter) DO NOTHING`,
-                [quest.id, voter, via === 'moderator' ? subject : null, via, chatMessageId ? String(chatMessageId).slice(0, 80) : null],
+                [quest.id, voter, via === 'moderator' ? subject : chatAuthor, via, chatMessageId ? String(chatMessageId).slice(0, 80) : null],
             );
             const checks = Number(await t.value('SELECT COUNT(*)::int FROM fun_quest_checks WHERE quest_id = $1', [quest.id])) || 0;
             return { ok: true, quest_id: quest.id, slug: quest.slug, checks };
@@ -510,7 +511,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return { ok: true, fields: { title: t, summary: sum, city: c, lat: la, lon: lo, timezone: tz, starts_at: start.toISOString(), closes_at: close.toISOString(), visibility, chat_username: chatUsername ? String(chatUsername) : null } };
     }
 
-    async function createPlan({ ownerSubject, ownerUsername = null, title, summary = null, city = null, lat = null, lon = null, timezone = 'UTC', startsAt, closesAt = null, visibility = 'unlisted', chatUsername = null, options = [] }) {
+    async function createPlan({ ownerSubject, ownerUsername = null, title, summary = null, city = null, lat = null, lon = null, timezone = 'UTC', startsAt, closesAt = null, visibility = 'unlisted', chatUsername = null, chatSubject = null, options = [] }) {
         if (!SUBJECT_RE.test(String(ownerSubject || ''))) return refusal(403, 'fun.person_required', 'A plan belongs to a signed-in person.');
         const checked = planFields({ title, summary, city, lat, lon, timezone, startsAt, closesAt, visibility, chatUsername });
         if (!checked.ok) return checked;
@@ -525,11 +526,11 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             const slug = await uniqueSlug(checked.fields.title, t);
             const id = s.newId('pln');
             const row = await t.maybe(
-                `INSERT INTO fun_plans (id, slug, owner_subject, owner_username, title, summary, city, lat, lon, timezone, starts_at, closes_at, status, visibility, chat_username, revision)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz, 'voting', $13, $14, 1) RETURNING *`,
+                `INSERT INTO fun_plans (id, slug, owner_subject, owner_username, title, summary, city, lat, lon, timezone, starts_at, closes_at, status, visibility, chat_username, chat_subject, revision)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz, 'voting', $13, $14, $15, 1) RETURNING *`,
                 [id, slug, ownerSubject, ownerUsername ? clean(ownerUsername, 64) : null, checked.fields.title, checked.fields.summary, checked.fields.city,
                     checked.fields.lat, checked.fields.lon, checked.fields.timezone, checked.fields.starts_at, checked.fields.closes_at,
-                    checked.fields.visibility, checked.fields.chat_username],
+                    checked.fields.visibility, checked.fields.chat_username, SUBJECT_RE.test(chatSubject) ? chatSubject : null],
             );
             const saved = [];
             for (const o of cleaned) {
@@ -574,10 +575,10 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         });
     }
 
-    async function castPlanVote({ slug, subject = null, chatUsername = null, optionId = null, position = null, via = 'web', chatMessageId = null }) {
+    async function castPlanVote({ slug, subject = null, chatAuthor = null, chatChannel = null, optionId = null, position = null, via = 'web', chatMessageId = null }) {
         if (!['web', 'chat'].includes(via)) return refusal(400, 'fun.plan.invalid', 'via must be web or chat', 'via');
         const voter = via === 'chat'
-            ? (chatUsername && USERNAME_RE.test(String(chatUsername)) ? chatVoter(chatUsername) : null)
+            ? (SUBJECT_RE.test(chatAuthor) ? chatVoter(chatAuthor) : null)
             : (subject && SUBJECT_RE.test(String(subject)) ? subject : null);
         if (!voter) return refusal(403, 'fun.person_required', 'A vote needs a signed-in person or a public chat username.');
         return await s.tx(async (t) => {
@@ -588,6 +589,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             if (!plan || plan.status === 'cancelled' || !await readerMaySee('plan', plan.slug, plan.visibility, { subject: via === 'web' ? subject : null, owner })) {
                 return refusal(404, 'fun.plan_not_found', 'No such plan.');
             }
+            if (via === 'chat' && (!chatChannel || plan.chat_subject !== chatChannel)) return refusal(404, 'fun.plan_not_found', 'No such plan in this channel.');
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
             if (new Date(plan.closes_at).getTime() <= s.now()) return refusal(409, 'fun.plan_closed', 'Voting has closed.');
             let opt = null;
@@ -599,7 +601,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
                  VALUES ($1, $2, $3, $4, $5, $6, now(), now())
                  ON CONFLICT (plan_id, voter) DO UPDATE SET option_id = EXCLUDED.option_id, via = EXCLUDED.via, subject = EXCLUDED.subject,
                    chat_message_id = COALESCE(EXCLUDED.chat_message_id, fun_plan_votes.chat_message_id), updated_at = now()`,
-                [plan.id, voter, via === 'web' ? subject : null, opt.id, via, chatMessageId ? String(chatMessageId).slice(0, 80) : null],
+                [plan.id, voter, via === 'web' ? subject : chatAuthor, opt.id, via, chatMessageId ? String(chatMessageId).slice(0, 80) : null],
             );
             return { ok: true, plan_id: plan.id, option_id: opt.id, position: Number(opt.position), voter };
         });
