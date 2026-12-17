@@ -214,13 +214,14 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return rows.map(wireBoard);
     }
 
-    async function boardPage(id) {
+    async function boardPage(id, { forView = false } = {}) {
         const board = await boardById(id);
         if (!board) return null;
         const rows = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
         const counts = await voteCounts(rows.map((r) => r.id));
         return {
-            board: wireBoard(board),
+            // The view needs the owner to verify Live's display label. Don't widen the JSON API.
+            board: forView ? { ...wireBoard(board), streamer_subject: board.streamer_subject } : wireBoard(board),
             quests: rows.map((r) => wireQuest(r, { votes: counts[r.id] || 0 })),
         };
     }

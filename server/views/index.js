@@ -230,10 +230,15 @@ ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
 }
 
 function board({ board: b, quests: list = [], live = null, signedIn = false, mine = false, staff = false, flash = null, problem = null } = {}) {
+    // A board can outlive its handle. The saved name alone never proves who owns a Live response.
+    const owner = b.streamer_subject && live?.found && live.subject === b.streamer_subject ? live : null;
+    const byline = owner?.display_name?.trim() || owner?.username;
+    // Keep legacy Watch links before Live carries subjects, but never credit a known different or erased owner.
+    const watch = b.streamer_subject && live?.found && live.subject === undefined ? live : owner;
     return `<div class="fu-wrap" id="fu-board" data-board="${esc(b.id)}">
 <header class="fu-page-h"><p class="fu-kicker">Quest board ${mine || staff ? '· yours' : ''}</p><h1>${esc(b.title)}</h1>
-<p class="fu-lede">${esc(b.live_username)} on OpenVibe.Live${b.city ? ` · ${esc(b.city)}` : ''} · ${b.accessible_only ? 'accessible activities only · ' : ''}closes ${when(b.closes_at)}. ${live && live.found && live.live ? '<strong>Live now.</strong>' : ''}</p>
-<div class="fu-actions"><a class="fu-btn" href="${esc(live && live.url ? live.url : `https://openvibe.live/@${encodeURIComponent(b.live_username)}`)}" rel="noopener">Watch @${esc(b.live_username)}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
+<p class="fu-lede">${byline ? `${esc(byline)} on OpenVibe.Live` : 'OpenVibe.Live'}${b.city ? ` · ${esc(b.city)}` : ''} · ${b.accessible_only ? 'accessible activities only · ' : ''}closes ${when(b.closes_at)}. ${watch?.live ? '<strong>Live now.</strong>' : ''}</p>
+<div class="fu-actions"><a class="fu-btn" href="${esc(watch?.url || 'https://openvibe.live/')}" rel="noopener">Watch${watch?.username ? ` @${esc(watch.username)}` : ' on Live'}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
 ${flash ? `<p class="fu-note" role="status">${esc(flash)}</p>` : ''}
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
 ${b.status === 'open' && signedIn ? `<section class="fu-section" id="fu-suggest" aria-labelledby="fu-suggest-h"><h2 id="fu-suggest-h">Suggest a challenge</h2>

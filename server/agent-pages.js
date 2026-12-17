@@ -90,7 +90,7 @@ function createAgentPages(ctx) {
         if (boardMatch) {
             let id;
             try { id = decodeURIComponent(boardMatch[1]); } catch { return null; }
-            const out = await store.boardPage(id);
+            const out = await store.boardPage(id, { forView: true });
             if (!out) return null;
             const live = await liveOf(out.board.live_username);
             return page(p, {
