@@ -236,7 +236,7 @@ SSO, pages/cache, coins opt-in, and account export/deletion.
 AGPL-3.0-only. See [LICENSE](LICENSE).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.467.0
+- openvibe-contracts: v0.476.0
 - openvibe-sdk: v0.219.0
 - openvibe-shared: v4.466.0
 - openvibe-publishing: v1.10.0
