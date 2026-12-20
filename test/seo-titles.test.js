@@ -12,6 +12,8 @@ const http = require('http');
 const express = require('express');
 const { renderPage } = require('../server/render/layout');
 const { createDiscoveryRoutes, publicPages, DESCRIPTION } = require('../server/http/discovery');
+const { createPageRoutes } = require('../server/http/pages');
+const { createAgentPages } = require('../server/agent-pages');
 
 const decode = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 const titleOf = (html) => decode((html.match(/<title>([^<]*)<\/title>/) || [])[1] || '');
@@ -57,7 +59,7 @@ function get(server, path) {
     await check('llms-full home title matches the served title and Start here notes are searched', async () => {
         const home = publicPages().find((p) => p.path === '/');
         assert.strictEqual(home.title, 'OpenVibe.Fun: Things To Do Near Me & IRL Quests');
-        assert.ok(DESCRIPTION.startsWith('Things to do near me, alone or together'), DESCRIPTION.slice(0, 80));
+        assert.strictEqual(DESCRIPTION, 'Things to do near you: the local guide from OpenStreetMap, IRL quests on Live voted by chat, and group plans — alone, together or live.', 'one shared home description');
 
         const app = express();
         app.use(createDiscoveryRoutes({ config, store: {} }));
@@ -70,6 +72,47 @@ function get(server, path) {
             assert.ok(llms.body.includes('- [The local guide](https://openvibe.fun/guide.md): places and events near you, from OpenStreetMap'), 'Start here guide note is searched');
             assert.ok(llms.body.includes('- [IRL quests](https://openvibe.fun/quests.md): safe real-world challenges chat suggests and votes on'), 'Start here quests note is searched');
         } finally { server.close(); }
+    });
+
+    await check('the served home route and the agent renderer serve the shared description, not the old one', async () => {
+        const store = {
+            counts: async () => ({ quests: 0, plans: 0, boards: 0 }),
+            featuredQuests: async () => [],
+            listPlans: async () => ({ plans: [] }),
+        };
+        const routeCtx = {
+            config: { ...config, ticketmaster: { enabled: false }, coins: { mode: 'off' } },
+            s: { now: () => new Date() },
+            store,
+            upstreams: { liveChannel: async () => null },
+            guide: {},
+            coins: {},
+        };
+        const app = express();
+        app.use((req, res, next) => { req.viewer = null; next(); });
+        app.use(createPageRoutes(routeCtx));
+        const server = app.listen(0, '127.0.0.1');
+        await new Promise((r) => server.once('listening', r));
+        try {
+            const home = await get(server, '/');
+            assert.strictEqual(home.status, 200, 'served home answers');
+            for (const html of [home.body]) {
+                assert.strictEqual(metaOf(html, 'description'), DESCRIPTION, 'served meta description is the shared copy');
+                assert.strictEqual(metaOf(html, 'og:description'), DESCRIPTION, 'served og:description is the shared copy');
+                assert.strictEqual(metaOf(html, 'twitter:description'), DESCRIPTION, 'served twitter:description is the shared copy');
+                // The visible hero heading keeps its words; the stale text must be gone from the head.
+                const head = html.split('</head>')[0];
+                assert.ok(!head.includes('Something to do, alone, together, or live: IRL quests'), 'old home description is gone from the served head');
+                assert.ok(html.includes(DESCRIPTION) || html.includes(DESCRIPTION.replace(/—/g, '\\u2014')), 'served JSON-LD carries the shared copy');
+            }
+        } finally { server.close(); }
+
+        const agent = createAgentPages(routeCtx);
+        const rendered = await agent.renderPublicPage('/');
+        assert.strictEqual(metaOf(rendered.html, 'description'), DESCRIPTION, 'agent renderer meta description is the shared copy');
+        assert.strictEqual(metaOf(rendered.html, 'og:description'), DESCRIPTION, 'agent og:description is the shared copy');
+        assert.strictEqual(metaOf(rendered.html, 'twitter:description'), DESCRIPTION, 'agent twitter:description is the shared copy');
+        assert.ok(!rendered.html.split('</head>')[0].includes('Something to do, alone, together, or live: IRL quests'), 'old description is gone from the agent twin head');
     });
 
     if (failed) { console.log(`\n${failed} failed`); process.exit(1); }

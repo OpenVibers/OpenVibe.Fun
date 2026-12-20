@@ -12,7 +12,10 @@ const cache = require('openvibe-shared/cache-policy');
 const { asyncRouter } = require('./router');
 
 const SITE_NAME = 'OpenVibe.Fun';
-const DESCRIPTION = 'Things to do near me, alone or together: IRL quests on OpenVibe.Live, a local guide from OpenStreetMap, and group plans the group votes on.';
+// The one home description: JSON-LD here, both home renderers and the layout
+// fallback all serve this text (layout keeps the identical literal; the seo
+// test pins them equal).
+const DESCRIPTION = 'Things to do near you: the local guide from OpenStreetMap, IRL quests on Live voted by chat, and group plans — alone, together or live.';
 const DISALLOW = ['/auth/', '/api/', '/internal', '/metrics', '/overlay/', '/quests/boards/', '/quests/new', '/live', '/plans/new'];
 
 function dayOf(ts) {
