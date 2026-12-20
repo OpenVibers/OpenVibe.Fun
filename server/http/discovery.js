@@ -12,7 +12,7 @@ const cache = require('openvibe-shared/cache-policy');
 const { asyncRouter } = require('./router');
 
 const SITE_NAME = 'OpenVibe.Fun';
-const DESCRIPTION = 'OpenVibe.Fun is something to do, alone, together, or live: IRL quests on OpenVibe.Live, a local guide from OpenStreetMap, and group plans the group votes on.';
+const DESCRIPTION = 'Things to do near me, alone or together: IRL quests on OpenVibe.Live, a local guide from OpenStreetMap, and group plans the group votes on.';
 const DISALLOW = ['/auth/', '/api/', '/internal', '/metrics', '/overlay/', '/quests/boards/', '/quests/new', '/live', '/plans/new'];
 
 function dayOf(ts) {
@@ -34,7 +34,7 @@ function homeJsonLd(config) {
 
 function publicPages() {
     return [
-        { path: '/', changefreq: 'daily', priority: 1.0, title: 'OpenVibe.Fun home', text: 'IRL quests on Live, the local guide and group plans.' },
+        { path: '/', changefreq: 'daily', priority: 1.0, title: 'OpenVibe.Fun: Things To Do Near Me & IRL Quests', text: 'Things to do near me: the local guide from OpenStreetMap, IRL quests on Live and group plans.' },
         { path: '/guide', changefreq: 'weekly', priority: 0.9, title: 'The local guide', text: 'What is fun near me? Places from OpenStreetMap and local events when Ticketmaster is configured.' },
         { path: '/quests', changefreq: 'daily', priority: 0.9, title: 'IRL quests on Live', text: 'Safe real-world challenges suggested by viewers, voted by chat and accepted by a streamer.' },
         { path: '/plans', changefreq: 'daily', priority: 0.8, title: 'Group plans', text: 'Two or three options, one vote each, the winner goes to Today.' },
@@ -65,13 +65,13 @@ function createDiscoveryRoutes(ctx) {
             name: SITE_NAME,
             markdown: true,
             base: site,
-            summary: 'OpenVibe.Fun is the room for something to do. IRL quests let a streamer\'s chat suggest safe real-world challenges, vote with !quest vote, and have the completion checked by chat or a moderator; the badge is paid locally and OpenCoins are loyalty points only when configured. The local guide answers "what\'s fun near me" from OpenStreetMap (Nominatim and Overpass, with a contact User-Agent, one request a second per host, a bounded radius and a seven-day cache) and Ticketmaster when a key is configured (off by default). Group plans have options, one vote per person, and a winner that the viewer can add to their own OpenVibe.Today with their own token.',
+            summary: 'OpenVibe.Fun answers "what\'s fun near me": the local guide from OpenStreetMap, IRL quests let a streamer\'s chat suggest safe real-world challenges, vote with !quest vote, and have the completion checked by chat or a moderator; the badge is paid locally and OpenCoins are loyalty points only when configured. The local guide answers "what\'s fun near me" from OpenStreetMap (Nominatim and Overpass, with a contact User-Agent, one request a second per host, a bounded radius and a seven-day cache) and Ticketmaster when a key is configured (off by default). Group plans have options, one vote per person, and a winner that the viewer can add to their own OpenVibe.Today with their own token.',
             details: 'GET /api/v1/guide?q=&kind=&accessible=&rainy=&kids=&cheap= answers with places (ODbL, © OpenStreetMap contributors) and, only when configured, Ticketmaster events. GET /api/v1/quests lists public IRL quests; GET /api/v1/quests/:slug adds votes and checks. GET /api/v1/plans lists public plans; GET /api/v1/plans/:slug adds options and votes. Chat votes are read from the public OpenVibe.Chat history; Fun never posts. No route needs a service token, and the one outbound write to Today uses the signed-in person\'s own token.',
             sections: [
                 { title: 'Start here', links: [
                     { title: 'OpenVibe.Fun', url: abs('/'), note: 'something to do, alone, together, or live' },
-                    { title: 'The local guide', url: abs('/guide') },
-                    { title: 'IRL quests', url: abs('/quests') },
+                    { title: 'The local guide', url: abs('/guide'), note: 'places and events near you, from OpenStreetMap' },
+                    { title: 'IRL quests', url: abs('/quests'), note: 'safe real-world challenges chat suggests and votes on' },
                     { title: 'Group plans', url: abs('/plans') },
                     { title: 'The API', url: abs('/developers') },
                 ] },
