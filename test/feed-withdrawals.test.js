@@ -51,6 +51,83 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
             await db.exec('DELETE FROM fun_plans');
         }
 
+
+        const receiptCount = async () => Number(await db.value('SELECT COUNT(*) FROM fun_feed_publications'));
+        const seedPair = async () => {
+            await reset();
+            const at = '2026-12-03T00:00:00.000Z';
+            await addQuest(qid('J'), 'receipt-quest', 'Receipt quest', { at });
+            await addPlan(pid('J'), 'receipt-plan', 'Receipt plan', { at });
+        };
+
+        await check('HEAD 200/304 matches GET metadata but never records a publication', async () => {
+            await seedPair();
+            const h = await t.get('/api/v1/feed/public?limit=50', { method: 'HEAD' });
+            assert.strictEqual(h.status, 200);
+            assert.equal(h.text, '');
+            assert.ok(h.headers.get('etag'));
+            assert.equal(await receiptCount(), 0, 'HEAD 200 did not deliver any item');
+            const matched = await t.get('/api/v1/feed/public?limit=50', { method: 'HEAD', headers: { 'If-None-Match': h.headers.get('etag') } });
+            assert.strictEqual(matched.status, 304);
+            assert.equal(matched.text, '');
+            assert.equal(await receiptCount(), 0);
+            const g = await feed(50);
+            assert.equal(g.headers.get('etag'), h.headers.get('etag'), 'HEAD and GET represent the same items');
+            assert.equal(g.json().items.length, 2);
+            assert.equal(await receiptCount(), 2, 'real GET creates exactly one receipt for each body item');
+        });
+
+        await check('wildcard, exact, weak and list GET 304 never record a publication', async () => {
+            await seedPair();
+            const h = await t.get('/api/v1/feed/public?limit=50', { method: 'HEAD' });
+            const tag = h.headers.get('etag');
+            // Isolate each 304 from the preceding HEAD and from other conditional cases.
+            for (const match of ['*', tag, 'W/' + tag, '"other", W/' + tag]) {
+                await db.exec('DELETE FROM fun_feed_publications');
+                const r = await feed(50, { 'If-None-Match': match, 'Cache-Control': 'max-age=0' });
+                assert.strictEqual(r.status, 304, match);
+                assert.equal(r.text, '');
+                assert.equal(r.headers.get('etag'), tag);
+                assert.equal(await receiptCount(), 0, 'no body on 304: ' + match);
+            }
+            const miss = await feed(50, { 'If-None-Match': '"other"' });
+            assert.strictEqual(miss.status, 200);
+            assert.equal(miss.json().items.length, 2);
+            assert.equal(await receiptCount(), 2, 'a nonmatching conditional 200 does publish');
+            const repeat = await feed(50, { 'If-None-Match': miss.headers.get('etag') });
+            assert.strictEqual(repeat.status, 304);
+            assert.equal(await receiptCount(), 2, 'prior receipts survive bodyless polls');
+        });
+
+        await check('a failed receipt write returns 503, does not claim the items, and an ordinary retry serves them once', async () => {
+            await seedPair();
+            const origQuery = db.query;
+            let failed = false;
+            db.query = async function failRecord(sql, params) {
+                if (!failed && typeof sql === 'string' && sql.includes('INSERT INTO fun_feed_publications')) {
+                    failed = true;
+                    throw new Error('fixture receipt store temporarily unavailable');
+                }
+                return await origQuery.call(db, sql, params);
+            };
+            try {
+                const r = await feed(50);
+                assert.equal(failed, true);
+                assert.equal(r.status, 503);
+                assert.equal(r.headers.get('cache-control'), 'no-store');
+                assert.equal(r.json().code, 'feed.unavailable');
+                assert.equal(await receiptCount(), 0);
+            } finally {
+                db.query = origQuery;
+            }
+            const ok = await feed(50);
+            assert.equal(ok.status, 200);
+            assert.equal(ok.json().items.length, 2);
+            assert.equal(await receiptCount(), 2);
+            assert.equal((await feed(50, { 'If-None-Match': ok.headers.get('etag') })).status, 304);
+        });
+
+
         await check('oldest, newest, last-of-type and empty-feed withdrawals for quests and plans', async () => {
             await reset();
             await addQuest(qid('A'), 'old-quest', 'Old quest', { at: '2026-12-01T00:00:00.000Z' });
@@ -217,30 +294,131 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
             assert.strictEqual((await feed(1, { 'If-None-Match': etag })).status, 304);
         });
 
-        await check('a candidate, known or restored row that becomes private during the read is withdrawn, not served', async () => {
-            await reset();
-            const raceId = qid('R');
-            await addQuest(raceId, 'race-quest', 'Race secret quest', { at: '2026-12-05T00:00:00.000Z' });
-            const origQuery = db.query;
-            let fired = false;
-            db.query = async function patchedInsert(sql, params) {
-                if (!fired && typeof sql === 'string' && sql.includes('INSERT INTO fun_feed_publications')) {
-                    fired = true;
-                    await origQuery.call(db, "UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [raceId]);
+        await check('ranks 49–52 retain both kinds and their original positions in both 50/100 reader orders', async () => {
+            for (const watchers of [[50, 100], [100, 50]]) {
+                await reset();
+                const byRank = [];
+                for (let rank = 1; rank <= 52; rank++) {
+                    const quest = rank % 2 === 1;
+                    const id = (quest ? qid : pid)('0').slice(0, -2) + String(rank).padStart(2, '0');
+                    const at = new Date(Date.UTC(2026, 11, 13, 12, -rank)).toISOString();
+                    await (quest ? addQuest : addPlan)(id, `rank-${rank}`, `Rank ${rank}`, { at });
+                    byRank.push({ id, at, type: quest ? 'quest' : 'plan' });
                 }
-                return await origQuery.call(db, sql, params);
+                assert.equal((await feed(100)).json().items.length, 52, 'wide reader advertises all initial ranks');
+                for (const row of byRank.slice(48)) {
+                    if (row.type === 'quest') await db.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [row.id]);
+                    else await db.exec("UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [row.id]);
+                }
+                const withdrawn = (await feed(50)).json().withdrawn;
+                assert.deepStrictEqual(withdrawn, byRank.slice(48).map(({ id, type }) => ({ id, type }))
+                    .sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id)));
+                for (const row of byRank.slice(48)) {
+                    if (row.type === 'quest') await db.exec("UPDATE fun_quests SET visibility = 'public' WHERE id = $1", [row.id]);
+                    else await db.exec("UPDATE fun_plans SET status = 'voting' WHERE id = $1", [row.id]);
+                }
+                for (const width of watchers) {
+                    const r = await feed(width);
+                    const tuples = (items) => items.map(({ id, at }) => [id, at]);
+                    assert.deepStrictEqual(tuples(r.json().items), tuples(byRank.slice(0, width)), 'ordered page at ' + width);
+                    assert.deepStrictEqual(tuples(r.json().restored), tuples(byRank.slice(width)), 'ordered restores at ' + width);
+                    assert.deepStrictEqual(r.json().withdrawn, []);
+                    assert.equal((await feed(width, { 'If-None-Match': r.headers.get('etag') })).status, 304);
+                }
+                assert.equal(await receiptCount(), 52, 'prior receipts were neither removed nor duplicated');
+            }
+        });
+
+        await check('a first-seen quest or plan rejected by the final check leaves no receipt or public trace', async () => {
+            await reset();
+            const q = qid('R'), p = pid('R');
+            const at = '2026-12-05T00:00:00.000Z';
+            await addQuest(q, 'candidate-quest', 'Candidate quest', { at });
+            await addPlan(p, 'candidate-plan', 'Candidate plan', { at });
+            const origQuery = db.query, origMany = db.many;
+            let fired = false;
+            db.many = async function changeBeforeFinal(sql, params) {
+                if (!fired && typeof sql === 'string' && sql.includes('WITH candidates AS')) {
+                    fired = true;
+                    await origQuery.call(db, "UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [q]);
+                    await origQuery.call(db, "UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [p]);
+                }
+                return await origMany.call(db, sql, params);
             };
             try {
-                let r = await feed(50);
-                assert.strictEqual(fired, true, 'the read hook ran on candidate recording');
-                assert.deepStrictEqual(r.json().items, [], 'first-read candidate made private during the read is not served');
-                assert.deepStrictEqual(r.json().withdrawn, [{ id: raceId, type: 'quest' }]);
-                assert.ok(!r.text.includes('Race secret quest'));
-                const tracked = await db.prepare('SELECT withdrawn FROM fun_feed_publications WHERE kind = ? AND source_id = ?').get('quest', raceId);
-                assert.strictEqual(Number(tracked.withdrawn), 1);
+                const r = await feed(50);
+                assert.equal(fired, true, 'both candidates changed after the page read');
+                assert.strictEqual(r.status, 200);
+                assert.deepStrictEqual(r.json().items, []);
+                assert.deepStrictEqual(r.json().restored, []);
+                assert.deepStrictEqual(r.json().withdrawn, []);
+                assert.ok(!r.text.includes(q) && !r.text.includes(p));
+                assert.equal(await receiptCount(), 0);
+                assert.equal((await feed(50, { 'If-None-Match': r.headers.get('etag') })).status, 304);
             } finally {
-                db.query = origQuery;
+                db.many = origMany;
             }
+
+            // Becomes eligible for the first time as far as feed readers know: never a restoration.
+            await db.exec("UPDATE fun_quests SET visibility = 'public' WHERE id = $1", [q]);
+            await db.exec("UPDATE fun_plans SET status = 'voting' WHERE id = $1", [p]);
+            const r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((item) => [item.id, item.at]), [[q, at], [p, at]]);
+            assert.deepStrictEqual(r.json().restored, []);
+            assert.equal(await receiptCount(), 2);
+        });
+
+
+        if (process.env.FUN_TEST_STORE === 'pg') {
+            await check('a visibility writer that holds the row during the final read wins before first publication', async () => {
+                await reset();
+                const q = qid('V'), p = pid('V');
+                const at = '2026-12-04T00:00:00.000Z';
+                await addQuest(q, 'locked-quest', 'Locked quest', { at });
+                await addPlan(p, 'locked-plan', 'Locked plan', { at });
+                let unlock, locked, entered;
+                const canCommit = new Promise((resolve) => { unlock = resolve; });
+                const writerLocked = new Promise((resolve) => { locked = resolve; });
+                const finalEntered = new Promise((resolve) => { entered = resolve; });
+                const origMany = db.many;
+                db.many = async function observeFinal(sql, params) {
+                    if (typeof sql === 'string' && sql.startsWith('WITH candidates AS')) entered();
+                    return await origMany.call(db, sql, params);
+                };
+                const writer = db.tx(async (tx) => {
+                    await tx.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [q]);
+                    await tx.exec("UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [p]);
+                    locked();
+                    await canCommit;
+                });
+                let response;
+                try {
+                    await Promise.race([writerLocked, writer]);
+                    response = feed(50);
+                    await Promise.race([response, finalEntered]);
+                    let blocked = false;
+                    for (let i = 0; i < 50 && !blocked; i++) {
+                        blocked = await db.value("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND query LIKE 'WITH candidates AS%')");
+                        if (!blocked) await new Promise((resolve) => setTimeout(resolve, 10));
+                    }
+                    assert.equal(blocked, true, 'the final eligibility query waits for the ordinary writer');
+                } finally {
+                    db.many = origMany;
+                    unlock();
+                    await writer;
+                    if (response) await response;
+                }
+                const r = await response;
+                assert.equal(r.status, 200);
+                assert.deepStrictEqual(r.json().items, []);
+                assert.deepStrictEqual(r.json().withdrawn, []);
+                assert.equal(await receiptCount(), 0);
+            });
+        }
+
+
+        await check('a known or restored row that becomes nonpublic during the read is withdrawn, not served', async () => {
+            const origQuery = db.query;
             // Previously served quest and restored plan both become private before the final withdrawal pass.
             await reset();
             await addQuest(qid('S'), 'known-quest', 'Known quest', { at: '2026-12-06T00:00:00.000Z' });
@@ -286,7 +464,7 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
                 tx: async (fn) => await fn(),
                 query: async () => ({ changes: 0 }),
                 many: async (sql) => {
-                    if (sql.includes('SELECT p.kind, p.source_id')) return [{ kind: 'quest', source_id: 'qst_race' }];
+                    if (sql.includes('SELECT p.kind, p.source_id')) return [{ kind: 'quest', source_id: 'qst_race', published: true }];
                     if (sql.includes('FROM fun_quests') && !sql.includes('JOIN fun_feed_publications')) return [questRow];
                     if (sql.includes('FROM fun_plans') && !sql.includes('JOIN fun_feed_publications')) return [];
                     if (sql.includes('JOIN fun_feed_publications') && sql.includes('JOIN fun_quests')) return [questRow];
@@ -304,7 +482,7 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
                 send(body) { this.body = body; return this; },
                 end() { this.ended = true; return this; },
             };
-            await createFunFeedHandler({ db: fakeDb, log: { warn() {} } })({ query: { limit: '50' }, get: () => null }, fakeRes);
+            await createFunFeedHandler({ db: fakeDb, log: { warn() {} } })({ method: 'GET', query: { limit: '50' }, get: () => null }, fakeRes);
             assert.strictEqual(fakeRes.statusCode, 200);
             const body = JSON.parse(fakeRes.body);
             assert.deepStrictEqual(body.items, []);

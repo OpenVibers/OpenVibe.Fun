@@ -20,7 +20,7 @@
 const express = require('express');
 const seo = require('openvibe-shared/seo');
 const { asyncRouter } = require('./router');
-const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
+const { createDiscoveryRoutes, homeJsonLd, DESCRIPTION } = require('./discovery');
 const { sameOrigin } = require('./principal');
 const { raw } = require('../render/html');
 const { send } = require('../render/layout');
@@ -73,7 +73,7 @@ function createPageRoutes(ctx) {
         return page(req, res, {
             index: true, cache: PUBLIC_CACHE, agentLayer: true,
             title: null,
-            description: 'Something to do, alone, together, or live: IRL quests on OpenVibe.Live, a local guide from OpenStreetMap, and group plans that the group votes on.',
+            description: DESCRIPTION,
             jsonLd: homeJsonLd(config),
             body: raw(views.home({ counts, featured, plans: planOut.plans, now: s.now(), base: base(), events: Boolean(config.ticketmaster && config.ticketmaster.enabled), coins: Boolean(config.coins && config.coins.mode === 'on') })),
         });

@@ -42,10 +42,21 @@ const PLAN_SQL = `SELECT id, slug, title, summary, city, status, starts_at, crea
     WHERE visibility = 'public' AND status = ANY($1::text[])
     ORDER BY created_at DESC, id DESC
     LIMIT $2`;
-// One statement derives the dead set, persists its withdrawal receipt and returns exactly the emitted rows from
-// the same eligibility snapshot: a row cancelled between a separate mark and select can never be withdrawn from
-// Network without also being marked withdrawn for a later restoration.
-const WITHDRAWN_SQL = `WITH dead AS (
+// Recheck first-seen page candidates alongside existing receipts, but only the latter can be withdrawn.
+// Lock eligible, unreceipted rows until the response decision/receipt commit; a visibility change that wins
+// the row lock is seen here, and a later one happens after the publication snapshot.
+const FINAL_ELIGIBILITY_SQL = `WITH candidates AS (
+    SELECT c.kind, c.source_id FROM unnest($3::text[], $4::text[]) AS c(kind, source_id)
+    WHERE NOT EXISTS (SELECT 1 FROM fun_feed_publications p WHERE p.kind = c.kind AND p.source_id = c.source_id)
+), new_quests AS (
+    SELECT q.id FROM candidates c JOIN fun_quests q ON c.kind = 'quest' AND q.id = c.source_id
+    WHERE q.visibility = 'public' AND q.status = ANY($1::text[])
+    ORDER BY q.id FOR SHARE OF q
+), new_plans AS (
+    SELECT pl.id FROM candidates c JOIN fun_plans pl ON c.kind = 'plan' AND pl.id = c.source_id
+    WHERE pl.visibility = 'public' AND pl.status = ANY($2::text[])
+    ORDER BY pl.id FOR SHARE OF pl
+), dead AS (
     SELECT p.kind, p.source_id
     FROM fun_feed_publications p
     LEFT JOIN fun_quests q ON p.kind = 'quest' AND q.id = p.source_id
@@ -59,7 +70,12 @@ const WITHDRAWN_SQL = `WITH dead AS (
     FROM dead d
     WHERE p.kind = d.kind AND p.source_id = d.source_id AND p.withdrawn = false
 )
-SELECT kind, source_id FROM dead ORDER BY kind ASC, source_id ASC`;
+SELECT kind, source_id, true AS published FROM dead
+UNION ALL
+SELECT c.kind, c.source_id, false AS published FROM candidates c
+LEFT JOIN new_quests q ON c.kind = 'quest' AND q.id = c.source_id
+LEFT JOIN new_plans pl ON c.kind = 'plan' AND pl.id = c.source_id
+WHERE (c.kind = 'quest' AND q.id IS NULL) OR (c.kind = 'plan' AND pl.id IS NULL)`;
 const RESTORED_QUEST_SQL = `SELECT q.id, q.slug, q.title, q.brief, q.category, q.status, q.city, q.accepted_at, q.created_at, q.updated_at
     FROM fun_feed_publications p
     JOIN fun_quests q ON q.id = p.source_id
@@ -106,6 +122,8 @@ function clampLimit(value) {
     const asked = Number.parseInt(String(value == null ? '50' : value), 10);
     return Number.isFinite(asked) ? Math.min(100, Math.max(1, asked)) : 50;
 }
+
+const itemKey = ({ type, id }) => `${type}:${id}`;
 
 function sortItems(items) {
     items.sort((a, b) => (Date.parse(b.at) - Date.parse(a.at)) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) || a.type.localeCompare(b.type));
@@ -170,27 +188,14 @@ function createFunFeed({ db, origin = ORIGIN } = {}) {
         return sortItems(items).slice(0, n);
     }
 
-    /**
-     * Read the current public items, record the ones actually served in fun_feed_publications, and return the
-     * explicit withdrawals for previously served rows that are no longer public plus restored rows (republished
-     * previously-withdrawn rows outside the page limit). Read + tracking run in one transaction so a row cannot be
-     * recorded after it became non-public without appearing in withdrawals; withdrawal wins over items/restored.
-     */
-    async function serve({ limit } = {}) {
+    // The HTTP handler decides freshness using the final, normalized representation inside this transaction.
+    // Merely reading the page (or returning a response with no body) is not a publication.
+    async function serve({ limit } = {}, finish = (snapshot) => snapshot) {
         if (typeof db.tx !== 'function' || typeof db.query !== 'function') {
             throw new TypeError('createFunFeed.serve: db.tx and db.query are required');
         }
         return await db.tx(async () => {
             const page = await list({ limit });
-            // Record every current candidate BEFORE the final withdrawal check: a new quest/plan that becomes
-            // private during the read is then explicitly withdrawn (and filtered from items/restored), not leaked.
-            if (page.length) {
-                await db.query(
-                    `INSERT INTO fun_feed_publications (kind, source_id)
-                     SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT (kind, source_id) DO NOTHING`,
-                    [page.map((it) => it.type), page.map((it) => it.id)],
-                );
-            }
             // The withdrawn flag is never cleared by another GET: a wider reader (e.g. limit=100) must not consume
             // a restoration that Network's 50-item poll has not seen. Inside the page a restored row returns in
             // items; outside the page it keeps arriving in restored at its original timestamp for every reader.
@@ -198,29 +203,43 @@ function createFunFeed({ db, origin = ORIGIN } = {}) {
                 db.many(RESTORED_QUEST_SQL, [PUBLIC_QUEST_STATUSES]),
                 db.many(RESTORED_PLAN_SQL, [PUBLIC_PLAN_STATUSES]),
             ]);
-            // Final withdrawal pass runs after all item/restoration reads, rechecking new, previously served and
-            // restored rows raced during this read; the same statement persists each emitted withdrawal receipt.
-            // Withdrawal wins over both lists before serialization/ETag.
-            const rows = await db.many(WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
-            const withdrawn = (Array.isArray(rows) ? rows : [])
-                .filter((r) => r && typeof r === 'object' && r.source_id != null)
-                .map((r) => ({ id: String(r.source_id), type: String(r.kind) }))
-                .filter((r) => ID_RE.test(r.id) && (r.type === 'quest' || r.type === 'plan'));
-            const wkeys = new Set(withdrawn.map((r) => `${r.type}:${r.id}`));
-            const items = page.filter((it) => !wkeys.has(`${it.type}:${it.id}`));
-            const served = new Set(items.map((it) => `${it.type}:${it.id}`));
+            // The same statement persists every real withdrawal for later restoration. First-seen
+            // rejected candidates are only removed from the payload; their IDs and state are never published.
+            const rows = await db.many(FINAL_ELIGIBILITY_SQL, [
+                PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES, page.map((it) => it.type), page.map((it) => it.id),
+            ]);
+            const blocked = new Set();
+            const withdrawn = [];
+            for (const row of rows) {
+                const id = String(row.source_id);
+                const type = row.kind;
+                if (!ID_RE.test(id) || (type !== 'quest' && type !== 'plan')) continue;
+                blocked.add(itemKey({ type, id }));
+                if (row.published) withdrawn.push({ id, type });
+            }
+            withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
+            const items = page.filter((it) => !blocked.has(itemKey(it)));
+            const served = new Set(items.map(itemKey));
             const restored = [];
             for (const row of Array.isArray(rq) ? rq : []) {
                 const item = questItem(row, base);
-                const key = item && `${item.type}:${item.id}`;
-                if (item && !served.has(key) && !wkeys.has(key)) restored.push(item);
+                const key = item && itemKey(item);
+                if (item && !served.has(key) && !blocked.has(key)) restored.push(item);
             }
             for (const row of Array.isArray(rp) ? rp : []) {
                 const item = planItem(row, base);
-                const key = item && `${item.type}:${item.id}`;
-                if (item && !served.has(key) && !wkeys.has(key)) restored.push(item);
+                const key = item && itemKey(item);
+                if (item && !served.has(key) && !blocked.has(key)) restored.push(item);
             }
-            return { items, withdrawn, restored: sortItems(restored) };
+            const record = async (servedItems) => {
+                if (!servedItems.length) return;
+                await db.query(
+                    `INSERT INTO fun_feed_publications (kind, source_id)
+                     SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT (kind, source_id) DO NOTHING`,
+                    [servedItems.map((it) => it.type), servedItems.map((it) => it.id)],
+                );
+            };
+            return await finish({ items, withdrawn, restored: sortItems(restored) }, record);
         });
     }
 
@@ -231,7 +250,45 @@ function feedItems(db, { limit = 50, origin = ORIGIN } = {}) {
     return createFunFeed({ db, origin }).list({ limit });
 }
 
-/** HTTP handler for GET /api/v1/feed/public: public items + explicit withdrawals/restored, ETag/304, CORS and 503. */
+function representation(out, { limit, origin, site, siteName }) {
+    const wseen = new Set();
+    const withdrawn = [];
+    for (const w of Array.isArray(out.withdrawn) ? out.withdrawn : []) {
+        if (!w || !ID_RE.test(String(w.id || '')) || !['quest', 'plan'].includes(w.type)) continue;
+        const key = `${w.type}:${w.id}`;
+        if (wseen.has(key)) continue;
+        wseen.add(key);
+        withdrawn.push({ id: String(w.id), type: w.type });
+    }
+    withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
+    const seen = new Set();
+    const items = [];
+    for (const x of Array.isArray(out.items) ? out.items : []) {
+        const it = normaliseItem(x, { origin });
+        if (!it) continue;
+        const key = `${it.type}:${it.id}`;
+        // Withdrawal wins over the page before serialization (and before the ETag is computed).
+        if (wseen.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        items.push(it);
+        if (items.length >= limit) break;
+    }
+    sortItems(items);
+    const restored = [];
+    const rseen = new Set();
+    for (const x of Array.isArray(out.restored) ? out.restored : []) {
+        const it = normaliseItem(x, { origin });
+        if (!it) continue;
+        const key = `${it.type}:${it.id}`;
+        if (wseen.has(key) || seen.has(key) || rseen.has(key)) continue;
+        rseen.add(key);
+        restored.push(it);
+    }
+    sortItems(restored);
+    return { body: JSON.stringify({ site, site_name: clean(siteName, 40) || site, items, withdrawn, restored }), items };
+}
+
+/** HTTP handler for GET/HEAD /api/v1/feed/public: explicit withdrawals/restorations and ETag/304. */
 function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'Fun', now = () => Date.now(), log = console } = {}) {
     const feed = createFunFeed({ db, origin });
     return async function funFeedHandler(req, res) {
@@ -239,52 +296,27 @@ function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'F
         const limit = clampLimit(req.query && req.query.limit);
         let out;
         try {
-            out = await feed.serve({ limit });
+            out = await feed.serve({ limit }, async (snapshot, record) => {
+                const { body, items } = representation(snapshot, { limit, origin, site, siteName });
+                const tag = `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 27)}"`;
+                res.set({ ETag: tag });
+                // Determine every bodyless response before recording. Keep explicit validator
+                // matching on revalidation requests as before, and account for Express's automatic 304.
+                const inm = String(req.get('if-none-match') || '').trim();
+                const matched = inm === '*' || inm.split(',').some((part) => part.trim().replace(/^W\//, '') === tag);
+                const notModified = matched || req.fresh;
+                if (req.method === 'GET' && !notModified) await record(items);
+                return { body, notModified };
+            });
         } catch (err) {
             if (log && log.warn) log.warn(`[feed-source] ${site}: ${err && err.message}`);
+            res.removeHeader('ETag');
             res.set('Cache-Control', 'no-store');
             return res.status(503).send(JSON.stringify({ error: 'The list is not available right now', code: 'feed.unavailable' }));
         }
-        const wseen = new Set();
-        const withdrawn = [];
-        for (const w of Array.isArray(out.withdrawn) ? out.withdrawn : []) {
-            if (!w || !ID_RE.test(String(w.id || '')) || !['quest', 'plan'].includes(w.type)) continue;
-            const key = `${w.type}:${w.id}`;
-            if (wseen.has(key)) continue;
-            wseen.add(key);
-            withdrawn.push({ id: String(w.id), type: w.type });
-        }
-        withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
-        const seen = new Set();
-        const items = [];
-        for (const x of Array.isArray(out.items) ? out.items : []) {
-            const it = normaliseItem(x, { origin });
-            if (!it) continue;
-            const key = `${it.type}:${it.id}`;
-            // Withdrawal wins over the page before serialization (and before the ETag is computed).
-            if (wseen.has(key) || seen.has(key)) continue;
-            seen.add(key);
-            items.push(it);
-            if (items.length >= limit) break;
-        }
-        sortItems(items);
-        const restored = [];
-        const rseen = new Set();
-        for (const x of Array.isArray(out.restored) ? out.restored : []) {
-            const it = normaliseItem(x, { origin });
-            if (!it) continue;
-            const key = `${it.type}:${it.id}`;
-            if (wseen.has(key) || seen.has(key) || rseen.has(key)) continue;
-            rseen.add(key);
-            restored.push(it);
-        }
-        sortItems(restored);
-        const body = JSON.stringify({ site, site_name: clean(siteName, 40) || site, items, withdrawn, restored });
-        const tag = `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 27)}"`;
-        res.set({ 'Cache-Control': 'public, max-age=60', ETag: tag });
-        const inm = String((req.get && req.get('if-none-match')) || '').replace(/^W\//, '');
-        if (inm && inm === tag) return res.status(304).end();
-        return res.status(200).send(`${body.slice(0, -1)},"generated_at":"${new Date(now()).toISOString()}"}`);
+        res.set({ 'Cache-Control': 'public, max-age=60' });
+        if (out.notModified) return res.status(304).end();
+        return res.status(200).send(`${out.body.slice(0, -1)},"generated_at":"${new Date(now()).toISOString()}"}`);
     };
 }
 

@@ -7,7 +7,7 @@ const views = require('./views');
 const ideas = require('./quests/ideas');
 const { raw } = require('./render/html');
 const { renderPage } = require('./render/layout');
-const { homeJsonLd } = require('./http/discovery');
+const { homeJsonLd, DESCRIPTION } = require('./http/discovery');
 
 function createAgentPages(ctx) {
     const { config, store, upstreams, guide } = ctx;
@@ -23,7 +23,7 @@ function createAgentPages(ctx) {
         const [counts, featured, planOut] = await Promise.all([store.counts(), store.featuredQuests(6), store.listPlans({ limit: 4 })]);
         return page('/', {
             index: true, title: null,
-            description: 'Something to do, alone, together, or live: IRL quests on OpenVibe.Live, a local guide from OpenStreetMap, and group plans that the group votes on.',
+            description: DESCRIPTION,
             jsonLd: homeJsonLd(config),
             body: raw(views.home({ counts, featured, plans: planOut.plans, events: Boolean(config.ticketmaster && config.ticketmaster.enabled), coins: Boolean(config.coins && config.coins.mode === 'on') })),
         });
