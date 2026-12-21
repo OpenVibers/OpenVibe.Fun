@@ -146,13 +146,20 @@ function get(server, path) {
             assert.ok(Number.isInteger(quests.count), 'quests recipe jq .count is a numeric count');
             const plansRes = await t.get('/api/v1/plans?limit=5');
             assert.strictEqual(plansRes.status, 200, 'plans recipe endpoint answers');
+            assert.match(plansRes.headers.get('content-type') || '', /application\/json/);
             const plans = JSON.parse(plansRes.text);
             assert.ok(Number.isInteger(plans.count), 'plans recipe jq .count is a numeric count');
-            assert.strictEqual(JSON.parse((await t.get('/api/v1/quests?limit=5')).text).count, quests.count, 'warm quests fetch matches cold');
-            assert.strictEqual(JSON.parse((await t.get('/api/v1/plans?limit=5')).text).count, plans.count, 'warm plans fetch matches cold');
+            const warmQuestsRes = await t.get('/api/v1/quests?limit=5');
+            assert.strictEqual(warmQuestsRes.status, 200, 'warm quests fetch succeeds');
+            assert.match(warmQuestsRes.headers.get('content-type') || '', /application\/json/);
+            assert.strictEqual(JSON.parse(warmQuestsRes.text).count, quests.count, 'warm quests fetch matches cold');
+            const warmPlansRes = await t.get('/api/v1/plans?limit=5');
+            assert.strictEqual(warmPlansRes.status, 200, 'warm plans fetch succeeds');
+            assert.match(warmPlansRes.headers.get('content-type') || '', /application\/json/);
+            assert.strictEqual(JSON.parse(warmPlansRes.text).count, plans.count, 'warm plans fetch matches cold');
 
             // Warm the shared /guide page cache with HTML first, then fetch Accept: text/markdown twice; the HTML
-            // page remains HTML afterward.
+            // page remains HTML afterward. Every repeat response must be an HTTP success.
             const html = await t.get('/guide', { headers: { Accept: 'text/html' } });
             assert.strictEqual(html.status, 200);
             assert.match(html.headers.get('content-type') || '', /^text\/html/);
@@ -164,8 +171,11 @@ function get(server, path) {
             assert.ok(coldGuide.split('\n').slice(0, 20).join('\n').trim().length > 0, 'Markdown recipe has content in the first 20 lines');
             assert.ok(!/<\/?(?:html|head|body)\b/i.test(coldGuide), 'Markdown recipe returns no HTML');
             const warmGuideRes = await t.get('/guide', { headers: { Accept: 'text/markdown' } });
+            assert.strictEqual(warmGuideRes.status, 200, 'warm Markdown recipe fetch succeeds');
+            assert.match(warmGuideRes.headers.get('content-type') || '', /^text\/markdown/);
             assert.strictEqual(warmGuideRes.text, coldGuide, 'warm Markdown recipe matches cold');
             const htmlAgain = await t.get('/guide', { headers: { Accept: 'text/html' } });
+            assert.strictEqual(htmlAgain.status, 200, 'repeat HTML fetch succeeds');
             assert.match(htmlAgain.headers.get('content-type') || '', /^text\/html/);
         } finally { await t.close(); }
     });
