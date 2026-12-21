@@ -252,13 +252,15 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
             assert.deepStrictEqual(r.json().withdrawn, [{ id: pid('S'), type: 'plan' }]);
             await db.exec("UPDATE fun_plans SET visibility = 'public', status = 'voting' WHERE id = $1", [pid('S')]);
             let raced = false;
-            db.query = async function patchedMark(sql, params) {
-                if (!raced && typeof sql === 'string' && sql.includes('SET withdrawn = true')) {
+            const origMany = db.many;
+            db.many = async function patchedMark(sql, params) {
+                if (!raced && typeof sql === 'string'
+                    && (sql.includes('WITH dead') || (sql.includes('SELECT p.kind, p.source_id') && sql.includes('fun_feed_publications')))) {
                     raced = true;
                     await origQuery.call(db, "UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [qid('S')]);
                     await origQuery.call(db, "UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [pid('S')]);
                 }
-                return await origQuery.call(db, sql, params);
+                return await origMany.call(db, sql, params);
             };
             try {
                 r = await feed(50);
@@ -270,7 +272,7 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
                 ]);
                 assert.ok(!r.text.includes('Known quest') && !r.text.includes('Restored plan'));
             } finally {
-                db.query = origQuery;
+                db.many = origMany;
             }
         });
 
@@ -310,6 +312,49 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
             assert.deepStrictEqual(body.restored, []);
             assert.ok(!fakeRes.body.includes('Race title'), 'withdrawn title never reaches the serialized cached response');
             assert.ok(!fakeRes.body.includes('Race secret brief'), 'withdrawn text never reaches the serialized cached response');
+        });
+
+        await check('a plan cancelled between the restoration read and the final eligibility statement keeps its receipt and restores below the window', async () => {
+            await reset();
+            const cancelledId = pid('Z');
+            await addPlan(cancelledId, 'race-cancel-plan', 'Race cancel plan', { at: '2026-12-02T00:00:00.000Z' });
+            await addPlan(pid('Y'), 'race-survivor-plan', 'Race survivor plan', { at: '2026-12-11T00:00:00.000Z' });
+            let r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('Y'), cancelledId]);
+            assert.deepStrictEqual(r.json().withdrawn, []);
+
+            const origQuery = db.query;
+            const origMany = db.many;
+            let cancelledDuringRead = false;
+            db.many = async function patchedFinalRead(sql, params) {
+                if (!cancelledDuringRead && typeof sql === 'string'
+                    && (sql.includes('WITH dead') || (sql.includes('SELECT p.kind, p.source_id') && sql.includes('fun_feed_publications')))) {
+                    cancelledDuringRead = true;
+                    // Cancel the plan before the final eligibility snapshot runs. The same statement must emit the
+                    // withdrawal and persist its receipt; the old separate mark-then-select left it unmarked.
+                    await origQuery.call(db, "UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [cancelledId]);
+                }
+                return await origMany.call(db, sql, params);
+            };
+            try {
+                r = await feed(50);
+                assert.strictEqual(cancelledDuringRead, true, 'the final eligibility read ran after the cancellation');
+                assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('Y')]);
+                assert.deepStrictEqual(r.json().withdrawn, [{ id: cancelledId, type: 'plan' }]);
+                const tracked = await db.prepare('SELECT withdrawn FROM fun_feed_publications WHERE kind = ? AND source_id = ?').get('plan', cancelledId);
+                assert.strictEqual(Number(tracked.withdrawn), 1, 'the emitted withdrawal persisted its restoration receipt');
+            } finally {
+                db.many = origMany;
+                db.query = origQuery;
+            }
+
+            // Republishing below the 50-item window must restore it at its original timestamp.
+            await db.exec("UPDATE fun_plans SET status = 'voting', visibility = 'public' WHERE id = $1", [cancelledId]);
+            r = await feed(1);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('Y')]);
+            assert.deepStrictEqual(r.json().restored.map((i) => [i.id, i.at]), [[cancelledId, '2026-12-02T00:00:00.000Z']]);
+            assert.deepStrictEqual(r.json().withdrawn, []);
         });
 
         await check('republication restores original position after withdrawal', async () => {

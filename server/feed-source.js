@@ -42,28 +42,24 @@ const PLAN_SQL = `SELECT id, slug, title, summary, city, status, starts_at, crea
     WHERE visibility = 'public' AND status = ANY($1::text[])
     ORDER BY created_at DESC, id DESC
     LIMIT $2`;
-const WITHDRAWN_SQL = `SELECT p.kind, p.source_id
+// One statement derives the dead set, persists its withdrawal receipt and returns exactly the emitted rows from
+// the same eligibility snapshot: a row cancelled between a separate mark and select can never be withdrawn from
+// Network without also being marked withdrawn for a later restoration.
+const WITHDRAWN_SQL = `WITH dead AS (
+    SELECT p.kind, p.source_id
     FROM fun_feed_publications p
     LEFT JOIN fun_quests q ON p.kind = 'quest' AND q.id = p.source_id
         AND q.visibility = 'public' AND q.status = ANY($1::text[])
     LEFT JOIN fun_plans pl ON p.kind = 'plan' AND pl.id = p.source_id
         AND pl.visibility = 'public' AND pl.status = ANY($2::text[])
     WHERE (p.kind = 'quest' AND q.id IS NULL) OR (p.kind = 'plan' AND pl.id IS NULL)
-    ORDER BY p.kind ASC, p.source_id ASC`;
-const MARK_WITHDRAWN_SQL = `UPDATE fun_feed_publications p
+), marked AS (
+    UPDATE fun_feed_publications p
     SET withdrawn = true
-    WHERE p.withdrawn = false
-      AND (
-        (p.kind = 'quest' AND NOT EXISTS (
-            SELECT 1 FROM fun_quests q
-            WHERE q.id = p.source_id AND q.visibility = 'public' AND q.status = ANY($1::text[])
-        ))
-        OR
-        (p.kind = 'plan' AND NOT EXISTS (
-            SELECT 1 FROM fun_plans pl
-            WHERE pl.id = p.source_id AND pl.visibility = 'public' AND pl.status = ANY($2::text[])
-        ))
-      )`;
+    FROM dead d
+    WHERE p.kind = d.kind AND p.source_id = d.source_id AND p.withdrawn = false
+)
+SELECT kind, source_id FROM dead ORDER BY kind ASC, source_id ASC`;
 const RESTORED_QUEST_SQL = `SELECT q.id, q.slug, q.title, q.brief, q.category, q.status, q.city, q.accepted_at, q.created_at, q.updated_at
     FROM fun_feed_publications p
     JOIN fun_quests q ON q.id = p.source_id
@@ -203,8 +199,8 @@ function createFunFeed({ db, origin = ORIGIN } = {}) {
                 db.many(RESTORED_PLAN_SQL, [PUBLIC_PLAN_STATUSES]),
             ]);
             // Final withdrawal pass runs after all item/restoration reads, rechecking new, previously served and
-            // restored rows raced during this read; withdrawal wins over both lists before serialization/ETag.
-            await db.query(MARK_WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
+            // restored rows raced during this read; the same statement persists each emitted withdrawal receipt.
+            // Withdrawal wins over both lists before serialization/ETag.
             const rows = await db.many(WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
             const withdrawn = (Array.isArray(rows) ? rows : [])
                 .filter((r) => r && typeof r === 'object' && r.source_id != null)
