@@ -14,8 +14,14 @@
  * signal (last item of a type, the oldest item, an empty feed, 304 refreshes). Every item actually served is
  * recorded in the internal `fun_feed_publications` table (kind + row id only, never content). A later response
  * includes `withdrawn: [{ type: 'quest'|'plan', id }]` for each previously-served row that is no longer public,
- * unlisted, restricted by its share audience, hidden or cancelled. Still-public history outside the page limit is
- * never withdrawn, and a republished row returns in items with its original `at`, restoring its feed position.
+ * unlisted, restricted by its share audience, hidden or cancelled. Withdrawal always wins: a row named in
+ * `withdrawn` is removed from `items`/`restored` before the response is serialized or hashed into the ETag.
+ *
+ * Republishing: rows marked withdrawn are tracked in the internal `withdrawn` flag. When a withdrawn row becomes
+ * public again and is inside the current page it returns in `items` with its original `at`; when it is below the
+ * page limit it is listed in `restored: [item]` with its original `at`, so Network can restore it at its original
+ * feed position without widening the page or re-listing unrelated history. Still-public history outside the page
+ * limit is never withdrawn and is never needed in `restored`.
  */
 const crypto = require('crypto');
 const { normaliseItem, FEED_PATH } = require('openvibe-shared/feed-source');
@@ -44,6 +50,36 @@ const WITHDRAWN_SQL = `SELECT p.kind, p.source_id
         AND pl.visibility = 'public' AND pl.status = ANY($2::text[])
     WHERE (p.kind = 'quest' AND q.id IS NULL) OR (p.kind = 'plan' AND pl.id IS NULL)
     ORDER BY p.kind ASC, p.source_id ASC`;
+const MARK_WITHDRAWN_SQL = `UPDATE fun_feed_publications p
+    SET withdrawn = true
+    WHERE p.withdrawn = false
+      AND (
+        (p.kind = 'quest' AND NOT EXISTS (
+            SELECT 1 FROM fun_quests q
+            WHERE q.id = p.source_id AND q.visibility = 'public' AND q.status = ANY($1::text[])
+        ))
+        OR
+        (p.kind = 'plan' AND NOT EXISTS (
+            SELECT 1 FROM fun_plans pl
+            WHERE pl.id = p.source_id AND pl.visibility = 'public' AND pl.status = ANY($2::text[])
+        ))
+      )`;
+const CLEAR_WITHDRAWN_SQL = `UPDATE fun_feed_publications p
+    SET withdrawn = false
+    FROM unnest($1::text[], $2::text[]) AS served(kind, source_id)
+    WHERE p.kind = served.kind AND p.source_id = served.source_id AND p.withdrawn = true`;
+const RESTORED_QUEST_SQL = `SELECT q.id, q.slug, q.title, q.brief, q.category, q.status, q.city, q.accepted_at, q.created_at, q.updated_at
+    FROM fun_feed_publications p
+    JOIN fun_quests q ON q.id = p.source_id
+    WHERE p.kind = 'quest' AND p.withdrawn = true
+      AND q.visibility = 'public' AND q.status = ANY($1::text[])
+    ORDER BY COALESCE(q.accepted_at, q.created_at) DESC, q.id DESC`;
+const RESTORED_PLAN_SQL = `SELECT pl.id, pl.slug, pl.title, pl.summary, pl.city, pl.status, pl.starts_at, pl.created_at, pl.updated_at
+    FROM fun_feed_publications p
+    JOIN fun_plans pl ON pl.id = p.source_id
+    WHERE p.kind = 'plan' AND p.withdrawn = true
+      AND pl.visibility = 'public' AND pl.status = ANY($1::text[])
+    ORDER BY pl.created_at DESC, pl.id DESC`;
 
 /** Strip tags/scripts, control characters and extra whitespace, then bound the text. */
 function stripMarkup(value) {
@@ -77,6 +113,11 @@ function slugOk(row) {
 function clampLimit(value) {
     const asked = Number.parseInt(String(value == null ? '50' : value), 10);
     return Number.isFinite(asked) ? Math.min(100, Math.max(1, asked)) : 50;
+}
+
+function sortItems(items) {
+    items.sort((a, b) => (Date.parse(b.at) - Date.parse(a.at)) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) || a.type.localeCompare(b.type));
+    return items;
 }
 
 function questItem(row, base) {
@@ -134,33 +175,55 @@ function createFunFeed({ db, origin = ORIGIN } = {}) {
             const item = planItem(row, base);
             if (item) items.push(item);
         }
-        items.sort((a, b) => (Date.parse(b.at) - Date.parse(a.at)) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-        return items.slice(0, n);
+        return sortItems(items).slice(0, n);
     }
 
     /**
      * Read the current public items, record the ones actually served in fun_feed_publications, and return the
-     * explicit withdrawals for previously served rows that are no longer public. Read + tracking run in one
-     * transaction so a row cannot be recorded after it became non-public without appearing in withdrawals.
+     * explicit withdrawals for previously served rows that are no longer public plus restored rows (republished
+     * previously-withdrawn rows outside the page limit). Read + tracking run in one transaction so a row cannot be
+     * recorded after it became non-public without appearing in withdrawals; withdrawal wins over items/restored.
      */
     async function serve({ limit } = {}) {
         if (typeof db.tx !== 'function' || typeof db.query !== 'function') {
             throw new TypeError('createFunFeed.serve: db.tx and db.query are required');
         }
         return await db.tx(async () => {
-            const items = await list({ limit });
+            const page = await list({ limit });
+            await db.query(MARK_WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
+            const rows = await db.many(WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
+            const withdrawn = (Array.isArray(rows) ? rows : [])
+                .map((r) => ({ id: String(r.source_id), type: String(r.kind) }))
+                .filter((r) => ID_RE.test(r.id) && (r.type === 'quest' || r.type === 'plan'));
+            const wkeys = new Set(withdrawn.map((r) => `${r.type}:${r.id}`));
+            // Withdrawal wins over the page: a visibility change racing the read never leaves the row in both.
+            const items = page.filter((it) => !wkeys.has(`${it.type}:${it.id}`));
             if (items.length) {
                 await db.query(
                     `INSERT INTO fun_feed_publications (kind, source_id)
                      SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT (kind, source_id) DO NOTHING`,
                     [items.map((it) => it.type), items.map((it) => it.id)],
                 );
+                // Republished inside the page: cleared so it is served from items without also being restored.
+                await db.query(CLEAR_WITHDRAWN_SQL, [items.map((it) => it.type), items.map((it) => it.id)]);
             }
-            const rows = await db.many(WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
-            const withdrawn = (Array.isArray(rows) ? rows : [])
-                .map((r) => ({ id: String(r.source_id), type: String(r.kind) }))
-                .filter((r) => ID_RE.test(r.id) && (r.type === 'quest' || r.type === 'plan'));
-            return { items, withdrawn };
+            const served = new Set(items.map((it) => `${it.type}:${it.id}`));
+            const [rq, rp] = await Promise.all([
+                db.many(RESTORED_QUEST_SQL, [PUBLIC_QUEST_STATUSES]),
+                db.many(RESTORED_PLAN_SQL, [PUBLIC_PLAN_STATUSES]),
+            ]);
+            const restored = [];
+            for (const row of Array.isArray(rq) ? rq : []) {
+                const item = questItem(row, base);
+                const key = item && `${item.type}:${item.id}`;
+                if (item && !served.has(key) && !wkeys.has(key)) restored.push(item);
+            }
+            for (const row of Array.isArray(rp) ? rp : []) {
+                const item = planItem(row, base);
+                const key = item && `${item.type}:${item.id}`;
+                if (item && !served.has(key) && !wkeys.has(key)) restored.push(item);
+            }
+            return { items, withdrawn, restored: sortItems(restored) };
         });
     }
 
@@ -171,7 +234,7 @@ function feedItems(db, { limit = 50, origin = ORIGIN } = {}) {
     return createFunFeed({ db, origin }).list({ limit });
 }
 
-/** HTTP handler for GET /api/v1/feed/public: public items + explicit withdrawals, ETag/304, CORS and 503. */
+/** HTTP handler for GET /api/v1/feed/public: public items + explicit withdrawals/restored, ETag/304, CORS and 503. */
 function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'Fun', now = () => Date.now(), log = console } = {}) {
     const feed = createFunFeed({ db, origin });
     return async function funFeedHandler(req, res) {
@@ -185,16 +248,6 @@ function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'F
             res.set('Cache-Control', 'no-store');
             return res.status(503).send(JSON.stringify({ error: 'The list is not available right now', code: 'feed.unavailable' }));
         }
-        const seen = new Set();
-        const items = [];
-        for (const x of Array.isArray(out.items) ? out.items : []) {
-            const it = normaliseItem(x, { origin });
-            if (!it || seen.has(`${it.type}:${it.id}`)) continue;
-            seen.add(`${it.type}:${it.id}`);
-            items.push(it);
-            if (items.length >= limit) break;
-        }
-        items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
         const wseen = new Set();
         const withdrawn = [];
         for (const w of Array.isArray(out.withdrawn) ? out.withdrawn : []) {
@@ -205,7 +258,31 @@ function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'F
             withdrawn.push({ id: String(w.id), type: w.type });
         }
         withdrawn.sort((a, b) => a.type.localeCompare(b.type) || a.id.localeCompare(b.id));
-        const body = JSON.stringify({ site, site_name: clean(siteName, 40) || site, items, withdrawn });
+        const seen = new Set();
+        const items = [];
+        for (const x of Array.isArray(out.items) ? out.items : []) {
+            const it = normaliseItem(x, { origin });
+            if (!it) continue;
+            const key = `${it.type}:${it.id}`;
+            // Withdrawal wins over the page before serialization (and before the ETag is computed).
+            if (wseen.has(key) || seen.has(key)) continue;
+            seen.add(key);
+            items.push(it);
+            if (items.length >= limit) break;
+        }
+        sortItems(items);
+        const restored = [];
+        const rseen = new Set();
+        for (const x of Array.isArray(out.restored) ? out.restored : []) {
+            const it = normaliseItem(x, { origin });
+            if (!it) continue;
+            const key = `${it.type}:${it.id}`;
+            if (wseen.has(key) || seen.has(key) || rseen.has(key)) continue;
+            rseen.add(key);
+            restored.push(it);
+        }
+        sortItems(restored);
+        const body = JSON.stringify({ site, site_name: clean(siteName, 40) || site, items, withdrawn, restored });
         const tag = `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 27)}"`;
         res.set({ 'Cache-Control': 'public, max-age=60', ETag: tag });
         const inm = String((req.get && req.get('if-none-match')) || '').replace(/^W\//, '');

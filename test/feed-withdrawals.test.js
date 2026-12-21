@@ -7,6 +7,7 @@
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
+const { createFunFeed, createFunFeedHandler } = require('../server/feed-source');
 
 (async () => {
     const t = await boot();
@@ -123,6 +124,103 @@ const { boot, check, done } = require('./helpers/boot');
             const limited = await feed(1);
             assert.deepStrictEqual(limited.json().items.map((i) => i.id), [qid('D')]);
             assert.deepStrictEqual(limited.json().withdrawn, [], 'still-public history outside the page limit is preserved, not withdrawn');
+        });
+
+        await check('republishing below the page window restores quests and plans at original timestamps with stable ETag', async () => {
+            await reset();
+            await addQuest(qid('G'), 'old-restore-quest', 'Old restore quest', { at: '2026-12-01T00:00:00.000Z' });
+            await addQuest(qid('H'), 'newer-quest-two', 'Newer quest two', { at: '2026-12-10T00:00:00.000Z' });
+            await addPlan(pid('G'), 'old-restore-plan', 'Old restore plan', { at: '2026-12-02T00:00:00.000Z' });
+            await addPlan(pid('H'), 'newer-plan-two', 'Newer plan two', { at: '2026-12-11T00:00:00.000Z' });
+
+            let r = await feed(50);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('H'), qid('H'), pid('G'), qid('G')]);
+            assert.deepStrictEqual(r.json().withdrawn, []);
+            assert.deepStrictEqual(r.json().restored, []);
+
+            // Withdraw one quest and one plan, then check the repeat stays 304.
+            await db.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [qid('G')]);
+            await db.exec("UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [pid('G')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('H'), qid('H')]);
+            assert.deepStrictEqual(r.json().withdrawn, [
+                { id: pid('G'), type: 'plan' }, { id: qid('G'), type: 'quest' },
+            ]);
+            assert.deepStrictEqual(r.json().restored, []);
+            const withdrawnEtag = r.headers.get('etag');
+            assert.strictEqual((await feed(50, { 'If-None-Match': withdrawnEtag })).status, 304);
+
+            // Republish both while the page limit is 1: neither is in `items`, but both arrive in `restored` with
+            // their original timestamps and deterministic order.
+            await db.exec("UPDATE fun_quests SET visibility = 'public', status = 'accepted' WHERE id = $1", [qid('G')]);
+            await db.exec("UPDATE fun_plans SET visibility = 'public', status = 'voting' WHERE id = $1", [pid('G')]);
+            r = await feed(1);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('H')]);
+            assert.deepStrictEqual(r.json().withdrawn, []);
+            assert.deepStrictEqual(r.json().restored.map((i) => i.id), [pid('G'), qid('G')], 'both republished types restore outside the window');
+            assert.deepStrictEqual(r.json().restored.map((i) => i.type), ['plan', 'quest']);
+            assert.deepStrictEqual(r.json().restored.map((i) => i.at), ['2026-12-02T00:00:00.000Z', '2026-12-01T00:00:00.000Z'], 'restored rows keep their original publication timestamps');
+            assert.ok(r.json().restored[0].url.startsWith('https://openvibe.fun/plans/'));
+            assert.ok(r.json().restored[1].url.startsWith('https://openvibe.fun/q/'));
+            const restoredEtag = r.headers.get('etag');
+            const repeat = await feed(1, { 'If-None-Match': restoredEtag });
+            assert.strictEqual(repeat.status, 304, 'the restored response is stable while both are outside the page');
+
+            // Widening the page now serves both inside `items` (original old positions/timestamps) and clears
+            // restored; narrowing again keeps still-public history without withdrawing or re-restoring it.
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('H'), qid('H'), pid('G'), qid('G')]);
+            assert.deepStrictEqual(r.json().items.map((i) => i.at), [
+                '2026-12-11T00:00:00.000Z', '2026-12-10T00:00:00.000Z', '2026-12-02T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+            ]);
+            assert.deepStrictEqual(r.json().withdrawn, []);
+            assert.deepStrictEqual(r.json().restored, []);
+            const wideEtag = r.headers.get('etag');
+            r = await feed(1);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('H')]);
+            assert.deepStrictEqual(r.json().withdrawn, [], 'still-public history outside the page is never withdrawn');
+            assert.deepStrictEqual(r.json().restored, [], 'history already in the page is not re-announced as restored');
+            void wideEtag;
+        });
+
+        await check('withdrawal wins over items and restored before serialization and ETag', async () => {
+            const questRow = {
+                id: 'qst_race', slug: 'race-quest', title: 'Race title', brief: 'Race secret brief', category: 'chill',
+                status: 'accepted', city: 'Portland', accepted_at: '2026-12-05T00:00:00.000Z',
+                created_at: '2026-12-05T00:00:00.000Z', updated_at: '2026-12-05T00:00:00.000Z',
+            };
+            const fakeDb = {
+                tx: async (fn) => await fn(),
+                query: async () => ({ changes: 0 }),
+                many: async (sql) => {
+                    if (sql.includes('SELECT p.kind, p.source_id')) return [{ kind: 'quest', source_id: 'qst_race' }];
+                    if (sql.includes('FROM fun_quests') && !sql.includes('JOIN fun_feed_publications')) return [questRow];
+                    if (sql.includes('FROM fun_plans') && !sql.includes('JOIN fun_feed_publications')) return [];
+                    if (sql.includes('JOIN fun_feed_publications') && sql.includes('JOIN fun_quests')) return [questRow];
+                    return [];
+                },
+            };
+            const out = await createFunFeed({ db: fakeDb }).serve({ limit: 50 });
+            assert.deepStrictEqual(out.items, [], 'same-key item is removed by withdrawal');
+            assert.deepStrictEqual(out.withdrawn, [{ id: 'qst_race', type: 'quest' }]);
+            assert.deepStrictEqual(out.restored, [], 'same-key restored row is removed by withdrawal');
+            const fakeRes = {
+                headers: {},
+                set(obj) { Object.assign(this.headers, obj); return this; },
+                status(code) { this.statusCode = code; return this; },
+                send(body) { this.body = body; return this; },
+                end() { this.ended = true; return this; },
+            };
+            await createFunFeedHandler({ db: fakeDb, log: { warn() {} } })({ query: { limit: '50' }, get: () => null }, fakeRes);
+            assert.strictEqual(fakeRes.statusCode, 200);
+            const body = JSON.parse(fakeRes.body);
+            assert.deepStrictEqual(body.items, []);
+            assert.deepStrictEqual(body.withdrawn, [{ id: 'qst_race', type: 'quest' }]);
+            assert.deepStrictEqual(body.restored, []);
+            assert.ok(!fakeRes.body.includes('Race title'), 'withdrawn title never reaches the serialized cached response');
+            assert.ok(!fakeRes.body.includes('Race secret brief'), 'withdrawn text never reaches the serialized cached response');
         });
 
         await check('republication restores original position after withdrawal', async () => {
