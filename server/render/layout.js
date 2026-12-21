@@ -83,10 +83,10 @@ function renderPage(o) {
     return shell.page({
         name: SITE_NAME,
         lang: 'en',
-        title: o.title || `${SITE_NAME}: ${TAGLINE}`,
+        title: o.title || `${SITE_NAME}: Things To Do Near Me & IRL Quests`,
         titleSuffix: o.title ? ` · ${SITE_NAME}` : '',
         siteName: SITE_NAME,
-        description: o.description || `${SITE_NAME} — ${TAGLINE}`,
+        description: o.description || 'Things to do near you: the local guide from OpenStreetMap, IRL quests on Live voted by chat, and group plans — alone, together or live.',
         canonical,
         agentLayer: Boolean(o.agentLayer),
         robots: o.index ? 'index, follow' : 'noindex, nofollow',
