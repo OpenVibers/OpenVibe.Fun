@@ -168,21 +168,110 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
             const repeat = await feed(1, { 'If-None-Match': restoredEtag });
             assert.strictEqual(repeat.status, 304, 'the restored response is stable while both are outside the page');
 
-            // Widening the page now serves both inside `items` (original old positions/timestamps) and clears
-            // restored; narrowing again keeps still-public history without withdrawing or re-restoring it.
+            // Widening the page now serves both inside `items` (original old positions/timestamps) and keeps the
+            // withdrawn flag; narrowing again leaves them in restored for a narrower Network poll, not withdrawing
+            // still-public history.
             r = await feed(50);
             assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('H'), qid('H'), pid('G'), qid('G')]);
             assert.deepStrictEqual(r.json().items.map((i) => i.at), [
                 '2026-12-11T00:00:00.000Z', '2026-12-10T00:00:00.000Z', '2026-12-02T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
             ]);
             assert.deepStrictEqual(r.json().withdrawn, []);
-            assert.deepStrictEqual(r.json().restored, []);
-            const wideEtag = r.headers.get('etag');
+            assert.deepStrictEqual(r.json().restored, [], 'rows served inside the page are not duplicated in restored');
             r = await feed(1);
             assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('H')]);
             assert.deepStrictEqual(r.json().withdrawn, [], 'still-public history outside the page is never withdrawn');
-            assert.deepStrictEqual(r.json().restored, [], 'history already in the page is not re-announced as restored');
-            void wideEtag;
+            assert.deepStrictEqual(r.json().restored.map((i) => i.id), [pid('G'), qid('G')], 'previously withdrawn rows stay in restored until every reader has them');
+            assert.deepStrictEqual(r.json().restored.map((i) => i.at), ['2026-12-02T00:00:00.000Z', '2026-12-01T00:00:00.000Z']);
+            const narrowEtag = r.headers.get('etag');
+            assert.strictEqual((await feed(1, { 'If-None-Match': narrowEtag })).status, 304);
+        });
+
+        await check('a wider GET does not clear restorations before the narrower Network poll', async () => {
+            await reset();
+            await addQuest(qid('K'), 'wide-old-quest', 'Wide old quest', { at: '2026-12-01T00:00:00.000Z' });
+            await addQuest(qid('M'), 'wide-new-quest', 'Wide new quest', { at: '2026-12-10T00:00:00.000Z' });
+            await addPlan(pid('K'), 'wide-old-plan', 'Wide old plan', { at: '2026-12-02T00:00:00.000Z' });
+            await addPlan(pid('M'), 'wide-new-plan', 'Wide new plan', { at: '2026-12-11T00:00:00.000Z' });
+            let r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('M'), qid('M'), pid('K'), qid('K')]);
+            // Withdraw both old quest and old plan, republish, then serve a wide page containing both before a
+            // narrow 1-item Network poll: the wide GET must not consume either restoration.
+            await db.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [qid('K')]);
+            await db.exec("UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [pid('K')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().withdrawn, [
+                { id: pid('K'), type: 'plan' }, { id: qid('K'), type: 'quest' },
+            ]);
+            await db.exec("UPDATE fun_quests SET visibility = 'public', status = 'accepted' WHERE id = $1", [qid('K')]);
+            await db.exec("UPDATE fun_plans SET visibility = 'public', status = 'voting' WHERE id = $1", [pid('K')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('M'), qid('M'), pid('K'), qid('K')]);
+            assert.deepStrictEqual(r.json().restored, []);
+            r = await feed(1);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('M')]);
+            assert.deepStrictEqual(r.json().restored.map((i) => i.id), [pid('K'), qid('K')], 'wide GET did not consume both types');
+            assert.deepStrictEqual(r.json().restored.map((i) => i.at), ['2026-12-02T00:00:00.000Z', '2026-12-01T00:00:00.000Z']);
+            const etag = r.headers.get('etag');
+            assert.strictEqual((await feed(1, { 'If-None-Match': etag })).status, 304);
+        });
+
+        await check('a candidate, known or restored row that becomes private during the read is withdrawn, not served', async () => {
+            await reset();
+            const raceId = qid('R');
+            await addQuest(raceId, 'race-quest', 'Race secret quest', { at: '2026-12-05T00:00:00.000Z' });
+            const origQuery = db.query;
+            let fired = false;
+            db.query = async function patchedInsert(sql, params) {
+                if (!fired && typeof sql === 'string' && sql.includes('INSERT INTO fun_feed_publications')) {
+                    fired = true;
+                    await origQuery.call(db, "UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [raceId]);
+                }
+                return await origQuery.call(db, sql, params);
+            };
+            try {
+                let r = await feed(50);
+                assert.strictEqual(fired, true, 'the read hook ran on candidate recording');
+                assert.deepStrictEqual(r.json().items, [], 'first-read candidate made private during the read is not served');
+                assert.deepStrictEqual(r.json().withdrawn, [{ id: raceId, type: 'quest' }]);
+                assert.ok(!r.text.includes('Race secret quest'));
+                const tracked = await db.prepare('SELECT withdrawn FROM fun_feed_publications WHERE kind = ? AND source_id = ?').get('quest', raceId);
+                assert.strictEqual(Number(tracked.withdrawn), 1);
+            } finally {
+                db.query = origQuery;
+            }
+            // Previously served quest and restored plan both become private before the final withdrawal pass.
+            await reset();
+            await addQuest(qid('S'), 'known-quest', 'Known quest', { at: '2026-12-06T00:00:00.000Z' });
+            await addPlan(pid('S'), 'restored-plan', 'Restored plan', { at: '2026-12-07T00:00:00.000Z' });
+            let r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('S'), qid('S')]);
+            await db.exec("UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [pid('S')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().withdrawn, [{ id: pid('S'), type: 'plan' }]);
+            await db.exec("UPDATE fun_plans SET visibility = 'public', status = 'voting' WHERE id = $1", [pid('S')]);
+            let raced = false;
+            db.query = async function patchedMark(sql, params) {
+                if (!raced && typeof sql === 'string' && sql.includes('SET withdrawn = true')) {
+                    raced = true;
+                    await origQuery.call(db, "UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [qid('S')]);
+                    await origQuery.call(db, "UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [pid('S')]);
+                }
+                return await origQuery.call(db, sql, params);
+            };
+            try {
+                r = await feed(50);
+                assert.strictEqual(raced, true);
+                assert.deepStrictEqual(r.json().items, [], 'known and restored rows made private during the read are not served');
+                assert.deepStrictEqual(r.json().restored, [], 'restored row made private during the read is not restored');
+                assert.deepStrictEqual(r.json().withdrawn, [
+                    { id: pid('S'), type: 'plan' }, { id: qid('S'), type: 'quest' },
+                ]);
+                assert.ok(!r.text.includes('Known quest') && !r.text.includes('Restored plan'));
+            } finally {
+                db.query = origQuery;
+            }
         });
 
         await check('withdrawal wins over items and restored before serialization and ETag', async () => {

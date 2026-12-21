@@ -64,10 +64,6 @@ const MARK_WITHDRAWN_SQL = `UPDATE fun_feed_publications p
             WHERE pl.id = p.source_id AND pl.visibility = 'public' AND pl.status = ANY($2::text[])
         ))
       )`;
-const CLEAR_WITHDRAWN_SQL = `UPDATE fun_feed_publications p
-    SET withdrawn = false
-    FROM unnest($1::text[], $2::text[]) AS served(kind, source_id)
-    WHERE p.kind = served.kind AND p.source_id = served.source_id AND p.withdrawn = true`;
 const RESTORED_QUEST_SQL = `SELECT q.id, q.slug, q.title, q.brief, q.category, q.status, q.city, q.accepted_at, q.created_at, q.updated_at
     FROM fun_feed_publications p
     JOIN fun_quests q ON q.id = p.source_id
@@ -190,28 +186,33 @@ function createFunFeed({ db, origin = ORIGIN } = {}) {
         }
         return await db.tx(async () => {
             const page = await list({ limit });
-            await db.query(MARK_WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
-            const rows = await db.many(WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
-            const withdrawn = (Array.isArray(rows) ? rows : [])
-                .map((r) => ({ id: String(r.source_id), type: String(r.kind) }))
-                .filter((r) => ID_RE.test(r.id) && (r.type === 'quest' || r.type === 'plan'));
-            const wkeys = new Set(withdrawn.map((r) => `${r.type}:${r.id}`));
-            // Withdrawal wins over the page: a visibility change racing the read never leaves the row in both.
-            const items = page.filter((it) => !wkeys.has(`${it.type}:${it.id}`));
-            if (items.length) {
+            // Record every current candidate BEFORE the final withdrawal check: a new quest/plan that becomes
+            // private during the read is then explicitly withdrawn (and filtered from items/restored), not leaked.
+            if (page.length) {
                 await db.query(
                     `INSERT INTO fun_feed_publications (kind, source_id)
                      SELECT * FROM unnest($1::text[], $2::text[]) ON CONFLICT (kind, source_id) DO NOTHING`,
-                    [items.map((it) => it.type), items.map((it) => it.id)],
+                    [page.map((it) => it.type), page.map((it) => it.id)],
                 );
-                // Republished inside the page: cleared so it is served from items without also being restored.
-                await db.query(CLEAR_WITHDRAWN_SQL, [items.map((it) => it.type), items.map((it) => it.id)]);
             }
-            const served = new Set(items.map((it) => `${it.type}:${it.id}`));
+            // The withdrawn flag is never cleared by another GET: a wider reader (e.g. limit=100) must not consume
+            // a restoration that Network's 50-item poll has not seen. Inside the page a restored row returns in
+            // items; outside the page it keeps arriving in restored at its original timestamp for every reader.
             const [rq, rp] = await Promise.all([
                 db.many(RESTORED_QUEST_SQL, [PUBLIC_QUEST_STATUSES]),
                 db.many(RESTORED_PLAN_SQL, [PUBLIC_PLAN_STATUSES]),
             ]);
+            // Final withdrawal pass runs after all item/restoration reads, rechecking new, previously served and
+            // restored rows raced during this read; withdrawal wins over both lists before serialization/ETag.
+            await db.query(MARK_WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
+            const rows = await db.many(WITHDRAWN_SQL, [PUBLIC_QUEST_STATUSES, PUBLIC_PLAN_STATUSES]);
+            const withdrawn = (Array.isArray(rows) ? rows : [])
+                .filter((r) => r && typeof r === 'object' && r.source_id != null)
+                .map((r) => ({ id: String(r.source_id), type: String(r.kind) }))
+                .filter((r) => ID_RE.test(r.id) && (r.type === 'quest' || r.type === 'plan'));
+            const wkeys = new Set(withdrawn.map((r) => `${r.type}:${r.id}`));
+            const items = page.filter((it) => !wkeys.has(`${it.type}:${it.id}`));
+            const served = new Set(items.map((it) => `${it.type}:${it.id}`));
             const restored = [];
             for (const row of Array.isArray(rq) ? rq : []) {
                 const item = questItem(row, base);
