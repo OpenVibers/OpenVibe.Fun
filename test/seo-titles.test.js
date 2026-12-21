@@ -71,6 +71,11 @@ function get(server, path) {
             assert.ok(llms.body.includes('> OpenVibe.Fun answers "what\'s fun near me"'), 'served summary leads with the searched question');
             assert.ok(llms.body.includes('- [The local guide](https://openvibe.fun/guide.md): places and events near you, from OpenStreetMap'), 'Start here guide note is searched');
             assert.ok(llms.body.includes('- [IRL quests](https://openvibe.fun/quests.md): safe real-world challenges chat suggests and votes on'), 'Start here quests note is searched');
+            assert.ok(llms.body.includes('## Command line'), 'llms.txt has a Command line section');
+            assert.ok(llms.body.includes(`curl -fsS "https://openvibe.fun/api/v1/quests?limit=5" | jq '.count'`));
+            assert.ok(llms.body.includes(`curl -fsS "https://openvibe.fun/api/v1/plans?limit=5" | jq '.count'`));
+            assert.ok(llms.body.includes(`curl -fsS -H "Accept: text/markdown" "https://openvibe.fun/guide" | head -20`));
+            assert.ok(llms.body.indexOf('## Command line') < llms.body.indexOf('## Optional'), 'command line comes before Optional');
         } finally { server.close(); }
     });
 

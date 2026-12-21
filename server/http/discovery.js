@@ -63,8 +63,18 @@ function createDiscoveryRoutes(ctx) {
 
     // Every one of Fun's own pages is linked at its Markdown twin (AGT-5; openvibe-shared 4.108.0 leaves files, /api/
     // paths and other sites' links as they are). What an agent may skip for a shorter context is in `optional`, last.
+    const commandLine = () => `## Command line
+
+Public Fun JSON and Markdown with curl and jq:
+
+\`\`\`sh
+curl -fsS "${abs('/api/v1/quests?limit=5')}" | jq '.count'
+curl -fsS "${abs('/api/v1/plans?limit=5')}" | jq '.count'
+curl -fsS -H "Accept: text/markdown" "${abs('/guide')}" | head -20
+\`\`\`
+`;
     r.get('/llms.txt', (_req, res) => {
-        res.type('text/plain').set('Cache-Control', TEXT).send(seo.llmsTxt({
+        const llms = seo.llmsTxt({
             name: SITE_NAME,
             markdown: true,
             base: site,
@@ -93,7 +103,9 @@ function createDiscoveryRoutes(ctx) {
                 { title: 'OpenVibe.Today', url: 'https://openvibe.today', note: 'the plan goes to your own calendar' },
                 { title: 'OpenVibe.Network', url: 'https://openvibe.network', note: 'accounts and staff roles' },
             ],
-        }));
+        });
+        const body = llms.includes('\n## Optional\n') ? llms.replace('\n## Optional\n', `\n${commandLine()}\n## Optional\n`) : `${llms}\n${commandLine()}`;
+        res.type('text/plain').set('Cache-Control', TEXT).send(body);
     });
 
     r.get('/llms-full.txt', async (_req, res) => {
