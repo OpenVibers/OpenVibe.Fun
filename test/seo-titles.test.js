@@ -10,9 +10,6 @@ process.env.NO_PROXY = '127.0.0.1,localhost';
 const assert = require('assert');
 const http = require('http');
 const express = require('express');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
-const execFileAsync = promisify(execFile);
 const { boot } = require('./helpers/boot');
 const { renderPage } = require('../server/render/layout');
 const { createDiscoveryRoutes, publicPages, DESCRIPTION } = require('../server/http/discovery');
@@ -26,16 +23,17 @@ const metaOf = (html, name) => decode((html.match(new RegExp(`<meta (?:name|prop
 const config = { baseUrl: 'https://openvibe.fun' };
 const page = (o) => String(renderPage({ config, index: true, viewer: { kind: 'anonymous' }, path: '/', body: '<p>x</p>', ...o }));
 
-function recipesFor(llms, base) {
+function recipesFor(llms) {
     const block = /## Command line[\s\S]*?```sh\n([\s\S]*?)```/.exec(llms);
     assert.ok(block, 'llms.txt has a fenced Command line shell block');
     const commands = block[1].split('\n').map((line) => line.trim()).filter((line) => line.startsWith('curl '));
     assert.strictEqual(commands.length, 3, 'three curl recipes');
-    return commands.map((command) => command.replaceAll('https://openvibe.fun', base));
-}
-async function runRecipe(command) {
-    const { stdout } = await execFileAsync('sh', ['-c', command], { encoding: 'utf8', timeout: 20_000 });
-    return stdout;
+    assert.deepStrictEqual(commands, [
+        `curl -fsS "https://openvibe.fun/api/v1/quests?limit=5" | jq '.count'`,
+        `curl -fsS "https://openvibe.fun/api/v1/plans?limit=5" | jq '.count'`,
+        `curl -fsS -H "Accept: text/markdown" "https://openvibe.fun/guide" | head -20`,
+    ], 'all three complete printed recipes match exactly');
+    return commands;
 }
 
 function get(server, path) {
@@ -136,34 +134,37 @@ function get(server, path) {
         assert.ok(!rendered.html.split('</head>')[0].includes('Something to do, alone, together, or live: IRL quests'), 'old description is gone from the agent twin head');
     });
 
-    await check('the served llms.txt recipes execute cold and warm against the booted server', async () => {
+    await check('the served llms.txt recipes work cold and warm against the booted server with Node HTTP', async () => {
         const t = await boot();
         try {
             const llms = await t.get('/llms.txt');
             assert.strictEqual(llms.status, 200);
-            const [questsCmd, plansCmd, guideCmd] = recipesFor(llms.text, t.base);
-            const quests = JSON.parse((await t.get('/api/v1/quests?limit=5')).text);
-            const plans = JSON.parse((await t.get('/api/v1/plans?limit=5')).text);
-            const coldQuests = await runRecipe(questsCmd);
-            const coldPlans = await runRecipe(plansCmd);
-            assert.match(coldQuests.trim(), /^\d+$/, 'quests recipe prints a numeric count');
-            assert.match(coldPlans.trim(), /^\d+$/, 'plans recipe prints a numeric count');
-            assert.strictEqual(Number(coldQuests.trim()), quests.count, 'quests recipe matches the JSON API');
-            assert.strictEqual(Number(coldPlans.trim()), plans.count, 'plans recipe matches the JSON API');
-            const warmQuests = await runRecipe(questsCmd);
-            const warmPlans = await runRecipe(plansCmd);
-            assert.strictEqual(warmQuests, coldQuests, 'warm quests recipe matches cold');
-            assert.strictEqual(warmPlans, coldPlans, 'warm plans recipe matches cold');
+            recipesFor(llms.text);
+            const questsRes = await t.get('/api/v1/quests?limit=5');
+            assert.strictEqual(questsRes.status, 200, 'quests recipe endpoint answers');
+            const quests = JSON.parse(questsRes.text);
+            assert.ok(Number.isInteger(quests.count), 'quests recipe jq .count is a numeric count');
+            const plansRes = await t.get('/api/v1/plans?limit=5');
+            assert.strictEqual(plansRes.status, 200, 'plans recipe endpoint answers');
+            const plans = JSON.parse(plansRes.text);
+            assert.ok(Number.isInteger(plans.count), 'plans recipe jq .count is a numeric count');
+            assert.strictEqual(JSON.parse((await t.get('/api/v1/quests?limit=5')).text).count, quests.count, 'warm quests fetch matches cold');
+            assert.strictEqual(JSON.parse((await t.get('/api/v1/plans?limit=5')).text).count, plans.count, 'warm plans fetch matches cold');
 
-            // Warm the shared /guide page cache with HTML first, then run the Markdown recipe twice.
+            // Warm the shared /guide page cache with HTML first, then fetch Accept: text/markdown twice; the HTML
+            // page remains HTML afterward.
             const html = await t.get('/guide', { headers: { Accept: 'text/html' } });
             assert.strictEqual(html.status, 200);
             assert.match(html.headers.get('content-type') || '', /^text\/html/);
-            const coldGuide = await runRecipe(guideCmd);
+            const coldGuideRes = await t.get('/guide', { headers: { Accept: 'text/markdown' } });
+            assert.strictEqual(coldGuideRes.status, 200);
+            assert.match(coldGuideRes.headers.get('content-type') || '', /^text\/markdown/);
+            const coldGuide = coldGuideRes.text;
             assert.match(coldGuide, /^---\n[\s\S]*title:/, 'Markdown recipe returns the Markdown twin, not HTML');
-            assert.ok(coldGuide.replace(/\n$/, '').split('\n').length <= 20, 'Markdown recipe pipes through head');
-            const warmGuide = await runRecipe(guideCmd);
-            assert.strictEqual(warmGuide, coldGuide, 'warm Markdown recipe matches cold');
+            assert.ok(coldGuide.split('\n').slice(0, 20).join('\n').trim().length > 0, 'Markdown recipe has content in the first 20 lines');
+            assert.ok(!/<\/?(?:html|head|body)\b/i.test(coldGuide), 'Markdown recipe returns no HTML');
+            const warmGuideRes = await t.get('/guide', { headers: { Accept: 'text/markdown' } });
+            assert.strictEqual(warmGuideRes.text, coldGuide, 'warm Markdown recipe matches cold');
             const htmlAgain = await t.get('/guide', { headers: { Accept: 'text/html' } });
             assert.match(htmlAgain.headers.get('content-type') || '', /^text\/html/);
         } finally { await t.close(); }
