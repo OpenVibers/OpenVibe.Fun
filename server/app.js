@@ -20,8 +20,8 @@ const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
 const contracts = require('openvibe-contracts');
 const cache = require('openvibe-shared/cache-policy');
-const { createFeedSource, FEED_PATH } = require('openvibe-shared/feed-source');
-const { createFunFeed, ORIGIN: FUN_ORIGIN } = require('./feed-source');
+const { FEED_PATH } = require('openvibe-shared/feed-source');
+const { createFunFeedHandler, ORIGIN: FUN_ORIGIN } = require('./feed-source');
 
 const configLib = require('./config');
 const { openStore } = require('./db');
@@ -144,10 +144,8 @@ async function createApp(opts = {}) {
     // ── Public feed source (openvibe-shared/feed-source; plan 10c) ──
     // Network's site-feeds polls GET /api/v1/feed/public with no sign-in; mounted before SSO and the API rate limit,
     // and the handler answers its own CORS, Cache-Control, ETag/304 and 503 feed.unavailable.
-    app.get(FEED_PATH, createFeedSource({
-        site: 'fun', siteName: 'Fun', origin: FUN_ORIGIN,
-        list: createFunFeed({ db: s.db, origin: FUN_ORIGIN }).list,
-        log,
+    app.get(FEED_PATH, createFunFeedHandler({
+        db: s.db, origin: FUN_ORIGIN, log, now: s.now,
     }));
 
     // ── Who is asking (verified offline; refreshed when expired) ──

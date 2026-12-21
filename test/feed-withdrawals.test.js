@@ -1,0 +1,148 @@
+'use strict';
+/**
+ * Explicit feed withdrawals (Fun#359 FIX): a quest or plan that was served publicly and later becomes unlisted,
+ * restricted, hidden, cancelled (or is deleted) is returned in `withdrawn` for both types, including the last item
+ * of a type, the oldest item, an empty feed and conditional 304 refreshes. Still-public history outside the page
+ * limit is never withdrawn, and republishing restores the row at its original `at` / feed position.
+ */
+const assert = require('assert');
+const { boot, check, done } = require('./helpers/boot');
+
+(async () => {
+    const t = await boot();
+    try {
+        const db = t.ctx.s.db;
+        const ada = t.network.addUser('ada');
+        const BOARD = 'qbd_01JABCDEFGHJKMNPQRSTVWXYZ1';
+        const future = new Date(Date.now() + 3 * 86_400_000).toISOString();
+        const futureClose = new Date(Date.parse(future) - 3_600_000).toISOString();
+        const qid = (n) => `qst_01JABCDEFGHJKMNPQRSTVWXYZ${n}`;
+        const pid = (n) => `pln_01JABCDEFGHJKMNPQRSTVWXYZ${n}`;
+
+        await db.exec(
+            `INSERT INTO fun_quest_boards (id, streamer_subject, live_username, chat_username, title, city, opens_at, closes_at, created_at, updated_at)
+             VALUES ($1, $2, 'ada', 'ada', 'Feed board', 'Portland', '2026-12-01T00:00:00.000Z', $3, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`,
+            [BOARD, ada.subject, new Date(Date.now() + 7 * 86_400_000).toISOString()],
+        );
+        async function addQuest(id, slug, title, { at, status = 'accepted', visibility = 'public' } = {}) {
+            await db.exec(
+                `INSERT INTO fun_quests (id, board_id, slug, title, brief, category, source, status, visibility, city,
+                    streamer_username, chat_username, stream_url, accepted_at, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, 'chill', 'streamer', $6, $7, 'Portland', 'ada', 'ada', 'https://openvibe.live/', $8, $8, $8)`,
+                [id, BOARD, slug, title, `${title} brief.`, status, visibility, at],
+            );
+        }
+        async function addPlan(id, slug, title, { at, status = 'voting', visibility = 'public' } = {}) {
+            await db.exec(
+                `INSERT INTO fun_plans (id, slug, owner_subject, owner_username, title, summary, city, timezone, starts_at, closes_at,
+                    status, visibility, created_at, updated_at)
+                 VALUES ($1, $2, $3, 'ada', $4, $5, 'Portland', 'UTC', $6::timestamptz, $7::timestamptz, $8, $9, $10, $10)`,
+                [id, slug, ada.subject, title, `${title} summary.`, future, futureClose, status, visibility, at],
+            );
+        }
+        async function feed(limit = 50, headers = {}) {
+            const r = await t.get(`/api/v1/feed/public?limit=${limit}`, { headers });
+            return r;
+        }
+        async function reset() {
+            await db.exec('DELETE FROM fun_feed_publications');
+            await db.exec('DELETE FROM fun_quests');
+            await db.exec('DELETE FROM fun_plans');
+        }
+
+        await check('oldest, newest, last-of-type and empty-feed withdrawals for quests and plans', async () => {
+            await reset();
+            await addQuest(qid('A'), 'old-quest', 'Old quest', { at: '2026-12-01T00:00:00.000Z' });
+            await addQuest(qid('B'), 'new-quest', 'New quest', { at: '2026-12-05T00:00:00.000Z' });
+            await addPlan(pid('A'), 'old-plan', 'Old plan', { at: '2026-12-02T00:00:00.000Z' });
+            await addPlan(pid('B'), 'new-plan', 'New plan', { at: '2026-12-06T00:00:00.000Z' });
+
+            // First poll publishes all four; tracking records what was actually served.
+            let r = await feed(50);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().withdrawn, []);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('B'), qid('B'), pid('A'), qid('A')]);
+
+            // Hide the oldest quest (older than surviving items): still explicitly withdrawn.
+            await db.exec("UPDATE fun_quests SET status = 'hidden', visibility = 'hidden', updated_at = now() WHERE id = $1", [qid('A')]);
+            r = await feed(50);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().withdrawn, [{ id: qid('A'), type: 'quest' }]);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('B'), qid('B'), pid('A')]);
+
+            // Cancel one public plan while the other still survives.
+            await db.exec("UPDATE fun_plans SET status = 'cancelled', visibility = 'public', updated_at = now() WHERE id = $1", [pid('A')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().withdrawn, [
+                { id: pid('A'), type: 'plan' }, { id: qid('A'), type: 'quest' },
+            ]);
+            // Hide the other quest, then cancel the last plan: both types disappear and all rows are withdrawn.
+            await db.exec("UPDATE fun_quests SET status = 'hidden', visibility = 'hidden', updated_at = now() WHERE id = $1", [qid('B')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [pid('B')]);
+            assert.deepStrictEqual(r.json().withdrawn, [
+                { id: pid('A'), type: 'plan' }, { id: qid('A'), type: 'quest' }, { id: qid('B'), type: 'quest' },
+            ]);
+            await db.exec("UPDATE fun_plans SET status = 'cancelled', visibility = 'public', updated_at = now() WHERE id = $1", [pid('B')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().items, []);
+            assert.deepStrictEqual(r.json().withdrawn, [
+                { id: pid('A'), type: 'plan' }, { id: pid('B'), type: 'plan' },
+                { id: qid('A'), type: 'quest' }, { id: qid('B'), type: 'quest' },
+            ]);
+        });
+
+        await check('unlisting/restricting, ETag invalidation including 304, and preserving public history outside the page', async () => {
+            await reset();
+            // Fresh public rows; one old quest stays outside limit=1 but was served before.
+            await addQuest(qid('C'), 'restore-quest', 'Restorable quest', { at: '2026-12-03T00:00:00.000Z' });
+            await addQuest(qid('D'), 'page-top-quest', 'Newest page quest', { at: '2026-12-20T00:00:00.000Z' });
+            let r = await feed(50);
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [qid('D'), qid('C')]);
+            assert.deepStrictEqual(r.json().withdrawn, []);
+
+            // Restrict the older quest via unlisted visibility. A fresh conditional request with the old ETag gets 200
+            // and the withdrawal; a repeat with the new ETag gets 304 (the withdrawal is stable, not lost).
+            await db.exec("UPDATE fun_quests SET visibility = 'unlisted', updated_at = now() WHERE id = $1", [qid('C')]);
+            const etag = r.headers.get('etag');
+            const changed = await feed(50, { 'If-None-Match': etag });
+            assert.strictEqual(changed.status, 200, 'withdrawal changes the ETag; old conditional request is not 304');
+            assert.deepStrictEqual(changed.json().withdrawn, [{ id: qid('C'), type: 'quest' }]);
+            assert.deepStrictEqual(changed.json().items.map((i) => i.id), [qid('D')]);
+            const newEtag = changed.headers.get('etag');
+            assert.notStrictEqual(newEtag, etag);
+            const repeat = await feed(50, { 'If-None-Match': newEtag });
+            assert.strictEqual(repeat.status, 304);
+            // Still-public history outside the page limit: make C public again and verify a limit=1 response does not
+            // withdraw C even though it is outside the page.
+            await db.exec("UPDATE fun_quests SET visibility = 'public', updated_at = now() WHERE id = $1", [qid('C')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().withdrawn, []);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [qid('D'), qid('C')], 'republished row returns in its original older position');
+            const limited = await feed(1);
+            assert.deepStrictEqual(limited.json().items.map((i) => i.id), [qid('D')]);
+            assert.deepStrictEqual(limited.json().withdrawn, [], 'still-public history outside the page limit is preserved, not withdrawn');
+        });
+
+        await check('republication restores original position after withdrawal', async () => {
+            await reset();
+            await addQuest(qid('E'), 'restore-position', 'Restore position', { at: '2026-12-03T00:00:00.000Z' });
+            await addQuest(qid('F'), 'newer-quest', 'Newer quest', { at: '2026-12-08T00:00:00.000Z' });
+            let r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [qid('F'), qid('E')]);
+            await db.exec("UPDATE fun_quests SET status = 'hidden', visibility = 'hidden', updated_at = now() WHERE id = $1", [qid('E')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [qid('F')]);
+            assert.deepStrictEqual(r.json().withdrawn, [{ id: qid('E'), type: 'quest' }]);
+            await db.exec("UPDATE fun_quests SET status = 'accepted', visibility = 'public', updated_at = now() WHERE id = $1", [qid('E')]);
+            r = await feed(50);
+            assert.deepStrictEqual(r.json().items.map((i) => i.id), [qid('F'), qid('E')], 'republished quest returns after the newer item at its original older position');
+            assert.strictEqual(r.json().items[1].at, '2026-12-03T00:00:00.000Z', 'republished quest keeps its original publication timestamp');
+            assert.deepStrictEqual(r.json().withdrawn, [], 'republished quest is no longer withdrawn');
+        });
+    } finally {
+        await t.close();
+    }
+    done();
+})();
