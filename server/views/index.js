@@ -377,8 +377,10 @@ ${p.chat_username && p.status === 'voting' ? `<p class="fu-fine">Chat: <code>!pl
 </section>
 <section class="fu-section" id="fu-plan-actions" aria-labelledby="fu-plan-actions-h"><h2 id="fu-plan-actions-h">Decide and go</h2>
 ${owner && p.status === 'voting' ? `<form method="post" action="/plans/${esc(p.slug)}/decide" class="fu-inline"><button class="fu-btn" type="submit">Decide the winner</button></form>` : ''}
-${p.status === 'decided' && signedIn ? `<form method="post" action="/plans/${esc(p.slug)}/today" class="fu-inline"><button class="fu-btn" type="submit">Add the winner to my Today</button></form>` : ''}
-${p.status === 'decided' && !signedIn ? `<p class="fu-muted"><a href="/auth/login?next=${encodeURIComponent(`/plans/${p.slug}`)}">Sign in</a> to add the winner to your Today.</p>` : ''}
+${p.status === 'decided' && p.visibility === 'public' && signedIn ? `<form method="post" action="/plans/${esc(p.slug)}/today" class="fu-inline"><button class="fu-btn" type="submit" aria-describedby="fu-plan-today-note">Add the winner to my Today</button></form>` : ''}
+${p.status === 'decided' && p.visibility === 'public' && !signedIn ? `<p class="fu-muted"><a href="/auth/login?next=${encodeURIComponent(`/plans/${p.slug}`)}">Sign in</a> to add the winner to your Today.</p>` : ''}
+${p.status === 'decided' && p.visibility === 'public' ? '<p class="fu-fine" id="fu-plan-today-note">Today publishes it: a public event on your OpenVibe.Today calendar with the plan\'s title, the winner, the time and a link to this page, for anyone to see.</p>' : ''}
+${p.status === 'decided' && p.visibility !== 'public' ? `<p class="fu-fine" id="fu-plan-today-note">This plan is not public, so it does not go on OpenVibe.Today, where events are seen by others.${remind ? ' Remind me sets a reminder only you get.' : ''}</p>` : ''}
 ${owner ? `<form method="post" action="/plans/${esc(p.slug)}/options" class="fu-form fu-card fu-add-option"><h3>Add an option</h3><label class="fu-field"><span>Title</span><input name="title" type="text" maxlength="120" required></label><label class="fu-field"><span>Place (optional)</span><input name="place_name" type="text" maxlength="200"></label><label class="fu-check"><input type="checkbox" name="accessible" value="1"> Accessible</label><button class="fu-btn fu-btn-quiet" type="submit">Add it</button></form>` : ''}
 ${owner && p.status === 'voting' ? `<p class="fu-fine">Add options before you decide. The vote is one per person or public chat username.</p>` : ''}
 </section>
@@ -416,7 +418,7 @@ ${ep('GET', '/api/v1/plans?limit=&cursor=&city=', 'Public plans, newest first.')
 ${ep('GET', '/api/v1/plans/:slug', 'One plan with options, vote counts and the winner.')}
 ${ep('POST', '/api/v1/plans', '<code>{ title, starts_at, timezone, options[] }</code>; the owner decides.')}
 ${ep('POST', '/api/v1/plans/:slug/options|vote|decide', 'Add an option, cast one vote, choose the winner (tie is refused).')}
-${ep('POST', '/api/v1/plans/:slug/today', 'Adds the winner to the caller\'s own OpenVibe.Today with their token and an idempotency key.')}
+${ep('POST', '/api/v1/plans/:slug/today', 'Publishes the winner of a public plan as a public event on the caller\'s own OpenVibe.Today, with their token and an idempotency key. A plan that is not public is refused (409 <code>fun.plan_not_public</code>).')}
 ${ep('POST', '/api/v1/plans/:slug/hide', 'Staff.')}
 </dl></section>
 <section id="fu-search"><h2>Search</h2><p class="fu-fine">Each public quest is one <code>search.index-document@1</code> (owner <code>fun</code>, type <code>quest</code>, <code>/q/&lt;slug&gt;</code>); each public plan is type <code>plan</code> (<code>/plans/&lt;slug&gt;</code>). They are queued in <code>fun_outbox</code> and delivered to OpenVibe.Search within a minute; hiding or cancelling queues a tombstone.</p></section>

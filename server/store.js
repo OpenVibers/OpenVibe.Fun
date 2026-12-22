@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const { ids } = require('openvibe-contracts');
 const safety = require('./quests/safety');
+const { todayVisibility } = require('./today');
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
@@ -685,8 +686,11 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         const plan = await planForReader(slug, { subject, staff });
         if (!plan) return null;
         if (plan.status !== 'decided' || !plan.winner_option_id) return { plan: wirePlan(plan), error: 'not_decided' };
+        // Reading a plan is not publishing it: a Today event is seen by others, so only a plan for Everyone goes there
+        const audience = await audienceOf('plan', plan.slug, plan.visibility);
+        if (!todayVisibility(plan, audience)) return { plan: wirePlan(plan), error: 'not_public' };
         const options = (await db.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [plan.id])).map((o) => wireOption(o));
-        return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null };
+        return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null, audience };
     }
 
     /** Staff takes a plan down; its owner removes it (12-07: an owner had no way to remove a plan of their own). */

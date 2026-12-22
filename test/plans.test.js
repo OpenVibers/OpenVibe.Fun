@@ -143,7 +143,85 @@ const { boot, check, done } = require('./helpers/boot');
             assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*)::int FROM fun_plan_options WHERE plan_id = $1', [p.id])), 2);
             assert.strictEqual(await t.ctx.s.db.value('SELECT status FROM fun_plans WHERE id = $1', [p.id]), 'decided');
             const mine = await t.get(`/api/v1/plans/${p.slug}/today`, { as: kim, json: {} });
-            assert.strictEqual(mine.status, 201, mine.text);
+            assert.strictEqual(mine.status, 409, 'its owner reads it, but "Only me" is not published on Today either');
+            assert.strictEqual(mine.json().code, 'fun.plan_not_public');
+            assert.strictEqual(t.upstreams.state.todayEvents.length, before);
+        });
+        await check('source-audience-preserved: Today publishes only a plan for Everyone, as public, from the API and the page alike', async () => {
+            // Reading a plan is not publishing it. Today has only public and followers events, both seen by others, so a
+            // plan for the link, Specific people or Only me never reaches Today, whoever may read it, and the page says so.
+            let n = 0;
+            const decided = async (visibility) => {
+                n += 1;
+                const r = await t.get('/api/v1/plans', { as: kim, json: { title: `Audience ${visibility} ${n}`, starts_at: future, timezone: 'UTC', visibility, options: [{ title: 'Ramen' }] } });
+                assert.strictEqual(r.status, 201, r.text);
+                const p = r.json();
+                assert.strictEqual((await t.get(`/api/v1/plans/${p.slug}/vote`, { as: kim, json: { option_id: p.options[0].id } })).status, 200);
+                assert.strictEqual((await t.get(`/api/v1/plans/${p.slug}/decide`, { as: kim, json: {} })).status, 200);
+                return p;
+            };
+            const calls = () => t.upstreams.state.todayEvents.length;
+            const api = (p, who = kim) => t.get(`/api/v1/plans/${p.slug}/today`, { as: who, json: {} });
+            const page = (p, who = kim) => t.get(`/plans/${p.slug}/today`, { as: who, form: { go: '1' } });
+            const refusedBoth = async (p, code, label, who = kim) => {
+                const before = calls();
+                const a = await api(p, who);
+                assert.strictEqual(a.status, 409, `${label} api: ${a.text}`);
+                assert.strictEqual(a.json().code, code, `${label} api`);
+                const w = await page(p, who);
+                assert.strictEqual(w.status, 409, `${label} page: ${w.status}`);
+                assert.strictEqual(calls(), before, `${label}: nothing was sent to Today`);
+            };
+
+            // Everyone: published, and only ever as public, by both callers
+            const pub = await decided('public');
+            let before = calls();
+            const a = await api(pub);
+            assert.strictEqual(a.status, 201, a.text);
+            const w = await page(pub, ada);
+            assert.strictEqual(w.status, 303, `page: ${w.status}`);
+            assert.strictEqual(calls(), before + 2);
+            for (const e of t.upstreams.state.todayEvents.slice(before)) assert.strictEqual(e.body.visibility, 'public');
+            const shown = await t.get(`/plans/${pub.slug}`, { as: ada });
+            assert.ok(shown.text.includes(`action="/plans/${pub.slug}/today"`), 'a public plan offers Today');
+            assert.match(shown.text, /id="fu-plan-today-note">Today publishes it: a public event on your OpenVibe\.Today calendar/, 'and says it is published, for anyone');
+
+            // Anyone with the link, Only me, Specific people: refused for the owner and for a reader with the link alike
+            const link = await decided('unlisted');
+            await refusedBoth(link, 'fun.plan_not_public', 'link, owner');
+            await refusedBoth(link, 'fun.plan_not_public', 'link, reader', ada);
+            const hidden = await decided('hidden');
+            await refusedBoth(hidden, 'fun.plan_not_public', 'only me, owner');
+            const people = await decided('hidden');
+            await t.ctx.s.db.exec("UPDATE shares SET audience = 'people' WHERE service = 'fun' AND kind = 'plan' AND resource_id = $1", [people.slug]);
+            await refusedBoth(people, 'fun.plan_not_public', 'specific people, owner');
+            // the share row rules: a plan whose old column still says public but whose audience is the link is not public
+            const moved = await decided('public');
+            await t.ctx.s.db.exec("UPDATE shares SET audience = 'link' WHERE service = 'fun' AND kind = 'plan' AND resource_id = $1", [moved.slug]);
+            await refusedBoth(moved, 'fun.plan_not_public', 'column public, audience link');
+            const linkPage = await t.get(`/plans/${link.slug}`, { as: ada });
+            assert.strictEqual(linkPage.status, 200);
+            assert.ok(!linkPage.text.includes(`action="/plans/${link.slug}/today"`), 'a plan that is not public offers no Today button');
+            assert.match(linkPage.text, /id="fu-plan-today-note">This plan is not public, so it does not go on OpenVibe\.Today/);
+
+            // Not decided, and removed by its owner: nothing to publish, whatever the audience was
+            const open = await t.get('/api/v1/plans', { as: kim, json: { title: 'Audience still voting', starts_at: future, timezone: 'UTC', visibility: 'public', options: [{ title: 'Ramen' }] } });
+            await refusedBoth(open.json(), 'fun.plan_not_decided', 'not decided');
+            const removed = await decided('public');
+            const gone = await t.get(`/plans/${removed.slug}/hide`, { as: kim, form: { go: '1' } });
+            assert.ok([302, 303].includes(gone.status), gone.text.slice(0, 200));
+            await refusedBoth(removed, 'fun.plan_not_decided', 'removed');
+
+            // Unknown words have no Today audience: the event body itself refuses them
+            const { planEvent, todayVisibility } = require('../server/today');
+            const row = { title: 'X', slug: 'x', starts_at: future, timezone: 'UTC', visibility: 'public' };
+            const win = { title: 'Ramen' };
+            assert.strictEqual(planEvent({ baseUrl: 'https://openvibe.fun' }, row, win, { audience: 'public' }).visibility, 'public');
+            for (const [vis, aud] of [['public', undefined], ['public', null], ['public', 'link'], ['public', 'people'], ['public', 'private'], ['public', 'followers'], ['public', 'Public'], ['unlisted', 'public'], ['hidden', 'public'], [undefined, 'public'], ['everyone', 'public']]) {
+                assert.strictEqual(todayVisibility({ ...row, visibility: vis }, aud), null, `${vis}/${aud}`);
+                assert.throws(() => planEvent({ baseUrl: 'https://openvibe.fun' }, { ...row, visibility: vis }, win, { audience: aud }), /public plan/, `${vis}/${aud}`);
+            }
+            assert.throws(() => planEvent({ baseUrl: 'https://openvibe.fun' }, row, win), /public plan/, 'no audience given');
         });
     } finally {
         await t.close();

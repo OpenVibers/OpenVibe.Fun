@@ -363,11 +363,12 @@ function createPageRoutes(ctx) {
         const out = await store.planForToday(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
         if (!out) return notFound(req, res);
         if (out.error === 'not_decided') return renderPlan(req, res, { problem: 'Decide the plan before adding it to Today.', status: 409 });
+        if (out.error === 'not_public') return renderPlan(req, res, { problem: 'Only a public plan can go on OpenVibe.Today: a Today event is seen by others. Use Remind me for a reminder only you get.', status: 409 });
         if (!out.winner) return renderPlan(req, res, { problem: 'This plan has no chosen option.', status: 409 });
         if (new Date(out.plan.starts_at).getTime() < Date.now() + 5 * 60_000) return renderPlan(req, res, { problem: 'The plan starts too soon to add it to Today.', status: 409 });
         if (!req.viewer.token) return renderPlan(req, res, { problem: 'Sign in again to add the plan to Today.', status: 401 });
         try {
-            const created = await upstreams.todayCreate({ token: req.viewer.token, body: planEvent(config, out.plan, out.winner), idempotencyKey: `fun-plan-${out.plan.id}` });
+            const created = await upstreams.todayCreate({ token: req.viewer.token, body: planEvent(config, out.plan, out.winner, { audience: out.audience }), idempotencyKey: `fun-plan-${out.plan.id}` });
             return res.redirect(303, created.url);
         } catch (err) {
             return renderPlan(req, res, { problem: err.message || 'OpenVibe.Today did not answer.', status: err.status || 502 });
