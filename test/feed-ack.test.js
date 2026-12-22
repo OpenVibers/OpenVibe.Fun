@@ -45,6 +45,7 @@ const { FEED_ACK_PATH } = require('../server/feed-source');
         }
         async function reset() {
             await db.exec('DELETE FROM fun_feed_pending_publications');
+            await db.exec('DELETE FROM fun_feed_deliveries');
             await db.exec('DELETE FROM fun_feed_publications');
             await db.exec('DELETE FROM fun_quests');
             await db.exec('DELETE FROM fun_plans');
@@ -137,10 +138,11 @@ const { FEED_ACK_PATH } = require('../server/feed-source');
             await db.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [q]);
             r = await feed(50);
             assert.deepStrictEqual(r.json().withdrawn, [{ id: q, type: 'quest' }]);
-            // A stale/unknown token is still a harmless no-op.
+            // A never-issued token is not acknowledged or reported as confirmed.
             const unknown = await ack('0'.repeat(32));
-            assert.strictEqual(unknown.status, 200);
-            assert.deepStrictEqual(unknown.json(), { ok: true, acknowledged: 0 });
+            assert.strictEqual(unknown.status, 404);
+            assert.strictEqual(unknown.json().ok, false);
+            assert.strictEqual(unknown.json().code, 'feed.ack.unknown');
         });
 
         await check('ack tokens only promote the publications from their own delivered response', async () => {
@@ -220,6 +222,43 @@ const { FEED_ACK_PATH } = require('../server/feed-source');
             assert.strictEqual(conditional.status, 304);
             assert.equal(await pendingCount(), 0);
             assert.equal(await receiptCount(), 1);
+        });
+
+        await check('pending deliveries are retained for a week; expired evidence is 410 and never confirmed', async () => {
+            await reset();
+            const q = qid('G');
+            await addQuest(q, 'retention-quest', 'Retention quest', { at: '2026-12-05T00:00:00.000Z' });
+            const first = await feed(50, ACK);
+            const expired = first.json().ack;
+            assert.match(String(expired || ''), /^[0-9a-f]{32}$/);
+            await db.exec("UPDATE fun_feed_deliveries SET created_at = now() - interval '8 days' WHERE token = $1", [expired]);
+            const late = await ack(expired);
+            assert.strictEqual(late.status, 410, late.text);
+            assert.strictEqual(late.json().ok, false);
+            assert.strictEqual(late.json().code, 'feed.ack.expired');
+            assert.equal(await receiptCount(), 0, 'an expired token is not promoted to a receipt');
+            await db.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [q]);
+            let r = await feed(50, ACK);
+            assert.deepStrictEqual(r.json().withdrawn, [], 'expired unconfirmed evidence never becomes a withdrawal');
+
+            // Still inside the 7-day retention window: the ack confirms the publication normally.
+            await reset();
+            const kept = qid('H');
+            await addQuest(kept, 'kept-quest', 'Kept quest', { at: '2026-12-05T00:00:00.000Z' });
+            const second = await feed(50, ACK);
+            const token = second.json().ack;
+            await db.exec("UPDATE fun_feed_deliveries SET created_at = now() - interval '6 days' WHERE token = $1", [token]);
+            const confirmed = await ack(token);
+            assert.strictEqual(confirmed.status, 200, confirmed.text);
+            assert.deepStrictEqual(confirmed.json(), { ok: true, acknowledged: 1 });
+            assert.equal(await receiptCount(), 1);
+            const noNew = await feed(50, ACK);
+            assert.strictEqual(noNew.status, 200);
+            assert.strictEqual(noNew.json().ack, undefined, 'confirmed publications are not issued another ack token');
+            assert.strictEqual((await feed(50, { ...ACK, 'If-None-Match': noNew.headers.get('etag') })).status, 304);
+            const repeated = await ack(token);
+            assert.strictEqual(repeated.status, 200);
+            assert.deepStrictEqual(repeated.json(), { ok: true, acknowledged: 0 }, 'only a genuinely acknowledged token is idempotent');
         });
 
         console.log('\nfeed acknowledgement: pending deliveries become receipts only after the consumer acknowledges');

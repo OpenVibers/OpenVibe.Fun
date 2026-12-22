@@ -247,21 +247,27 @@ function createFunFeed({ db, origin = ORIGIN } = {}) {
                 );
             };
             // Ack-capable consumer: hold first publications under a delivery token until POST /ack confirms the
-            // response was applied. Legacy consumers keep the immediate receipt path above.
+            // response was applied. Legacy consumers keep the immediate receipt path above. Deliveries are kept
+            // for ACK_RETENTION_DAYS so a delayed acknowledgement still confirms them; older rows are pruned.
             const recordPending = async (servedItems) => {
                 if (!servedItems.length) return null;
                 const token = crypto.randomBytes(16).toString('hex');
                 const res = await db.query(
                     `WITH prune AS (
-                        DELETE FROM fun_feed_pending_publications WHERE created_at < now() - interval '1 day'
-                     ), ins AS (
-                        INSERT INTO fun_feed_pending_publications (token, kind, source_id)
-                        SELECT $1, s.kind, s.source_id
+                        DELETE FROM fun_feed_deliveries WHERE created_at < now() - interval '30 days'
+                     ), candidates AS (
+                        SELECT s.kind, s.source_id
                         FROM unnest($2::text[], $3::text[]) AS s(kind, source_id)
                         WHERE NOT EXISTS (
                             SELECT 1 FROM fun_feed_publications p WHERE p.kind = s.kind AND p.source_id = s.source_id
                         )
-                        ON CONFLICT (token, kind, source_id) DO NOTHING
+                     ), delivery AS (
+                        INSERT INTO fun_feed_deliveries (token)
+                        SELECT $1 WHERE EXISTS (SELECT 1 FROM candidates)
+                        RETURNING token
+                     ), ins AS (
+                        INSERT INTO fun_feed_pending_publications (token, kind, source_id)
+                        SELECT d.token, c.kind, c.source_id FROM delivery d CROSS JOIN candidates c
                         RETURNING 1
                      )
                      SELECT COUNT(*)::int AS n FROM ins`,
@@ -392,9 +398,11 @@ const FEED_ACK_PATH = `${FEED_PATH}/ack`;
 
 /**
  * POST /api/v1/feed/public/ack?ack=<token>: the consumer confirms it received and applied the 200 response that
- * carried this token. New publications held for that delivery become real receipts atomically; repeating the
- * acknowledgement is harmless. Unknown or expired tokens acknowledge nothing. Invalid tokens are 400, database
- * failures are 503 feed.unavailable (the consumer retries).
+ * carried this token. New publications held for that delivery become real receipts atomically. A token is retained
+ * for 7 days: an acknowledgement after that is 410 feed.ack.expired, an unknown token is 404 feed.ack.unknown, and
+ * only a token that was genuinely acknowledged earlier is an idempotent 200. Invalid tokens are 400; database
+ * failures are 503 feed.unavailable (the consumer retries). Neither expired nor unknown evidence is ever reported
+ * as confirmed.
  */
 function createFunFeedAckHandler({ db, site = 'fun', log = console } = {}) {
     if (!db || typeof db.tx !== 'function' || typeof db.query !== 'function') throw new TypeError('createFunFeedAckHandler: db.tx and db.query are required');
@@ -405,7 +413,23 @@ function createFunFeedAckHandler({ db, site = 'fun', log = console } = {}) {
             return res.status(400).send(JSON.stringify({ error: 'A valid feed acknowledgement token is required', code: 'feed.ack.invalid' }));
         }
         try {
-            const acknowledged = await db.tx(async () => {
+            const result = await db.tx(async () => {
+                const rows = await db.many(
+                    `SELECT acknowledged_at, (created_at < now() - interval '7 days') AS expired
+                     FROM fun_feed_deliveries WHERE token = $1 FOR UPDATE`,
+                    [token],
+                );
+                const delivery = rows && rows[0];
+                if (!delivery) {
+                    return { status: 404, body: { ok: false, code: 'feed.ack.unknown', error: 'Unknown feed acknowledgement token' } };
+                }
+                if (delivery.acknowledged_at != null) {
+                    return { status: 200, body: { ok: true, acknowledged: 0 } };
+                }
+                const expired = delivery.expired === true || delivery.expired === 't' || delivery.expired === 1;
+                if (expired) {
+                    return { status: 410, body: { ok: false, code: 'feed.ack.expired', error: 'This feed acknowledgement token has expired; read the feed again' } };
+                }
                 const inserted = await db.query(
                     `INSERT INTO fun_feed_publications (kind, source_id)
                      SELECT kind, source_id FROM fun_feed_pending_publications WHERE token = $1
@@ -413,9 +437,11 @@ function createFunFeedAckHandler({ db, site = 'fun', log = console } = {}) {
                     [token],
                 );
                 await db.query('DELETE FROM fun_feed_pending_publications WHERE token = $1', [token]);
-                return inserted && inserted.rowCount != null ? Number(inserted.rowCount) : 0;
+                await db.query('UPDATE fun_feed_deliveries SET acknowledged_at = now() WHERE token = $1', [token]);
+                const acknowledged = inserted && inserted.rowCount != null ? Number(inserted.rowCount) : 0;
+                return { status: 200, body: { ok: true, acknowledged } };
             });
-            return res.status(200).send(JSON.stringify({ ok: true, acknowledged }));
+            return res.status(result.status).send(JSON.stringify(result.body));
         } catch (err) {
             if (log && log.warn) log.warn(`[feed-source] ${site} ack: ${err && err.message}`);
             return res.status(503).send(JSON.stringify({ error: 'The acknowledgement is not available right now', code: 'feed.unavailable' }));
