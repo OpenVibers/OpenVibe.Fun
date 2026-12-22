@@ -8,6 +8,7 @@ const ideas = require('./quests/ideas');
 const { raw } = require('./render/html');
 const { renderPage } = require('./render/layout');
 const { homeJsonLd, DESCRIPTION } = require('./http/discovery');
+const { duringOutage } = require('./guide/places');
 
 /**
  * A page that must never be kept: a failure, or an answer given during an outage (the guide's last saved places, or our
@@ -66,8 +67,8 @@ function createAgentPages(ctx) {
             body: raw(views.guide({ values, result, error: problem, events: Boolean(config.ticketmaster && config.ticketmaster.enabled) })),
         });
         // As /guide in HTML (server/http/pages.js): a search that failed is that error's status and never kept, and an
-        // answer given during an outage (stale or partial) is a 200 that is never kept either.
-        if (status !== 200 || (result && (result.stale || result.partial))) {
+        // answer given during an outage (stale places or place name, or partial) is a 200 that is never kept either.
+        if (status !== 200 || duringOutage(result)) {
             const search = query.toString();
             throw new TwinProblem(status, { ...out, canonical: `${base()}/guide${search ? `?${search}` : ''}` });
         }

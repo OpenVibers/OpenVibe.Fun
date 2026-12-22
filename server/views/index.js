@@ -185,6 +185,7 @@ function guide({ values = {}, result = null, error = null, events = false } = {}
 ${error ? `<p class="fu-note is-bad" role="alert">${esc(error)}</p>` : ''}
 ${result ? `<section class="fu-section" id="fu-guide-results" aria-labelledby="fu-guide-results-h">
 <div class="fu-head-row"><h2 id="fu-guide-results-h">${esc(result.location.display_name || result.location.name || 'Near you')}</h2><span class="fu-count">${result.results.length} ${result.results.length === 1 ? 'place' : 'places'}</span></div>
+${result.location_stale ? `<p class="fu-note" role="status" id="fu-guide-location-stale">OpenStreetMap's place search is not answering just now, so where “${esc(result.location.name || '')}” is comes from the last answer we saved, from ${fetched(result.location.geocoded_at)}.</p>` : ''}
 ${result.stale ? `<p class="fu-note" role="status" id="fu-guide-stale">OpenStreetMap is not answering just now, so these places are the last answer we saved, from ${fetched(result.fetched_at)}. Some may have changed.</p>` : ''}
 ${result.partial ? `<p class="fu-note" role="status" id="fu-guide-partial">OpenStreetMap is not answering just now, so these places come from OpenVibe's own copy, which does not keep every kind you asked for. Some places may be missing.</p>` : ''}
 ${miniMap(result.results)}

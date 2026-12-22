@@ -34,6 +34,7 @@ const { sameOrigin } = require('./principal');
 const { isStaff } = require('../identity/staff');
 const ideas = require('../quests/ideas');
 const { planEvent } = require('../today');
+const { duringOutage } = require('../guide/places');
 
 function createApi(ctx) {
     const { config, s, principal, store, guide, upstreams, coins } = ctx;
@@ -103,9 +104,9 @@ function createApi(ctx) {
                 accessible: bool(req.query.accessible), rainy: bool(req.query.rainy), kids: bool(req.query.kids), cheap: bool(req.query.cheap),
                 limit: asInt(req.query.limit, config.osm.maxResults),
             });
-            // An answer given during an outage (the last saved one, or our own copy's part) is never kept: the next ask
+            // An answer given during an outage (the last saved places or place name, or our own copy's part) is never kept: the next ask
             // reaches us, and OpenStreetMap's own answer once it is back.
-            res.set('Cache-Control', out.stale || out.partial ? 'private, no-store' : 'public, max-age=300');
+            res.set('Cache-Control', duringOutage(out) ? 'private, no-store' : 'public, max-age=300');
             return res.json(out);
         } catch (err) {
             if (err && err.code) return problem(res, err.status || 502, err.code, err.message || 'the guide could not answer');

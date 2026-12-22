@@ -163,7 +163,8 @@ function radiusMetres(radiusKm, config) {
  * The place search behind GET /api/v1/guide and /guide. A name is geocoded once through Nominatim; the area query
  * is cached through Overpass. Throws GuideError (fun.guide.invalid on bad input, fun.guide.not_found on an unknown
  * place, fun.guide.upstream when OSM cannot be reached, or only part of it answers and nothing in that part matches).
- * An answer with `stale` or `partial` set was given during an outage: every caller sends it as never kept (no-store).
+ * An answer with `stale` or `partial` (the places) or `location_stale` (where the name is, the last saved Nominatim answer)
+ * set was given during an outage: every caller labels it and sends it as never kept (no-store); see duringOutage.
  */
 async function searchPlaces(upstream, { q = null, lat = null, lon = null, radiusKm = null, kind = 'all', kids = false, rainy = false, cheap = false, accessible = false, limit = null } = {}, config) {
     const k = String(kind || 'all');
@@ -176,11 +177,16 @@ async function searchPlaces(upstream, { q = null, lat = null, lon = null, radius
     } else if (q && String(q).trim()) {
         const g = await upstream.geocode(q, { limit: 1 });
         const hit = Array.isArray(g.body) ? g.body[0] : null;
+        // An expired "no such place" read back because Nominatim cannot be reached now was never checked again: it is an
+        // outage to retry (502, never kept), not a 404. Only a fresh no-match says the place does not exist.
+        if (!hit && g.stale) {
+            throw new GuideError('fun.guide.upstream', `OpenStreetMap Nominatim is not answering just now, so we cannot check where “${String(q).slice(0, 80)}” is. Try again in a few minutes.`);
+        }
         if (!hit) throw new GuideError('fun.guide.not_found', `no place called “${String(q).slice(0, 80)}”; try a town and region, or a postcode`, { status: 404 });
         const la = Number(hit.lat); const lo = Number(hit.lon);
         if (!Number.isFinite(la) || !Number.isFinite(lo)) throw new GuideError('fun.guide.upstream', 'OpenStreetMap gave no coordinates for that place');
         const shown = typeof hit.display_name === 'string' && hit.display_name.trim() ? hit.display_name : String(q);
-        place = { name: String(q).trim(), display_name: shown, lat: la, lon: lo, from: 'geocode', geocoded_at: g.fetched_at, geocode_cached: g.cached };
+        place = { name: String(q).trim(), display_name: shown, lat: la, lon: lo, from: 'geocode', geocoded_at: g.fetched_at, geocode_cached: g.cached, stale: Boolean(g.stale) };
     } else {
         throw new GuideError('fun.guide.invalid', 'q: a place to search for (or lat and lon)', { status: 422 });
     }
@@ -208,12 +214,16 @@ async function searchPlaces(upstream, { q = null, lat = null, lon = null, radius
         cached: Boolean(answer.cached),
         stale: Boolean(answer.stale),
         partial: Boolean(answer.partial),
+        location_stale: Boolean(place.stale),
         attribution: ATTRIBUTION,
         source: SOURCE,
     };
 }
 
+/** Was this guide answer given during an outage (any part of it from a saved answer past its time, or only part of one)? Then it is never kept. */
+const duringOutage = (result) => Boolean(result && (result.stale || result.partial || result.location_stale));
+
 module.exports = {
-    searchPlaces, queryFor, toResult, elementsToResults, radiusMetres, haversineKm, safeUrl, typeOf,
+    searchPlaces, duringOutage, queryFor, toResult, elementsToResults, radiusMetres, haversineKm, safeUrl, typeOf,
     ATTRIBUTION, SOURCE, KINDS, TYPE_LABEL, INDOOR, FAMILY,
 };
