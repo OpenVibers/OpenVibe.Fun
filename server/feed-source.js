@@ -288,10 +288,30 @@ function representation(out, { limit, origin, site, siteName }) {
     return { body: JSON.stringify({ site, site_name: clean(siteName, 40) || site, items, withdrawn, restored }), items };
 }
 
-/** HTTP handler for GET/HEAD /api/v1/feed/public: explicit withdrawals/restorations and ETag/304. */
+/** Thrown inside the serve transaction so an attempt that sends no body rolls back every change it made. */
+class Unsent extends Error {
+    constructor(result) {
+        super('feed response not sent');
+        this.result = result;
+    }
+}
+
+/**
+ * HTTP handler for GET/HEAD /api/v1/feed/public: explicit withdrawals/restorations and ETag/304.
+ *
+ * Receipts (new publications and withdrawn flags) are committed only by a GET that is about to send its 200 body.
+ * HEAD, every 304, and an attempt whose connection is already closed (Network's five-second poll timing out while
+ * the final eligibility read waits for an edit's row lock) roll the whole transaction back, so they neither claim
+ * items nobody received nor mark withdrawals nobody received; receipts committed by earlier delivered responses are
+ * never touched. The connection is checked before and after the receipt write, so a close at any point before the
+ * commit is caught; only a close after the commit, while the body is in flight, cannot be known here.
+ */
 function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'Fun', now = () => Date.now(), log = console } = {}) {
     const feed = createFunFeed({ db, origin });
     return async function funFeedHandler(req, res) {
+        let closed = false;
+        if (res && typeof res.once === 'function') res.once('close', () => { closed = true; });
+        const gone = () => closed || res.destroyed === true || Boolean(req.socket && req.socket.destroyed);
         res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         const limit = clampLimit(req.query && req.query.limit);
         let out;
@@ -305,15 +325,23 @@ function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'F
                 const inm = String(req.get('if-none-match') || '').trim();
                 const matched = inm === '*' || inm.split(',').some((part) => part.trim().replace(/^W\//, '') === tag);
                 const notModified = matched || req.fresh;
-                if (req.method === 'GET' && !notModified) await record(items);
-                return { body, notModified };
+                const result = { body, notModified };
+                if (req.method !== 'GET' || notModified || gone()) throw new Unsent(result);
+                await record(items);
+                if (gone()) throw new Unsent(result);
+                return result;
             });
         } catch (err) {
-            if (log && log.warn) log.warn(`[feed-source] ${site}: ${err && err.message}`);
-            res.removeHeader('ETag');
-            res.set('Cache-Control', 'no-store');
-            return res.status(503).send(JSON.stringify({ error: 'The list is not available right now', code: 'feed.unavailable' }));
+            if (err instanceof Unsent) {
+                out = err.result;
+            } else {
+                if (log && log.warn) log.warn(`[feed-source] ${site}: ${err && err.message}`);
+                res.removeHeader('ETag');
+                res.set('Cache-Control', 'no-store');
+                return res.status(503).send(JSON.stringify({ error: 'The list is not available right now', code: 'feed.unavailable' }));
+            }
         }
+        if (gone()) return undefined;
         res.set({ 'Cache-Control': 'public, max-age=60' });
         if (out.notModified) return res.status(304).end();
         return res.status(200).send(`${out.body.slice(0, -1)},"generated_at":"${new Date(now()).toISOString()}"}`);

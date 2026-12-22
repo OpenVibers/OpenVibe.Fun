@@ -6,6 +6,9 @@
  * limit is never withdrawn, and republishing restores the row at its original `at` / feed position.
  */
 const assert = require('assert');
+const http = require('http');
+const express = require('express');
+const { FEED_PATH } = require('openvibe-shared/feed-source');
 const { boot, check, done } = require('./helpers/boot');
 const { createFunFeed, createFunFeedHandler } = require('../server/feed-source');
 
@@ -328,6 +331,232 @@ const { createFunFeed, createFunFeedHandler } = require('../server/feed-source')
                 assert.equal(await receiptCount(), 52, 'prior receipts were neither removed nor duplicated');
             }
         });
+
+        // ── Attempts that send no body (Fun#359 review on e87f87e5) ──
+        // Network polls with a five-second timeout; when the final eligibility read waits for an edit's row lock the
+        // poll can give up and close the socket before any header or body is written. Such an attempt (and HEAD, and
+        // every 304) must not record a publication or a withdrawal, and must keep every receipt an earlier delivered
+        // response committed. The same production handler runs behind a bare Express app here so a test can hang up
+        // at an exact point and wait for the server to see the close.
+        const withdrawnFlags = async () => Number(await db.value('SELECT COUNT(*) FROM fun_feed_publications WHERE withdrawn'));
+        const flagOf = async (kind, id) => {
+            const row = await db.prepare('SELECT withdrawn FROM fun_feed_publications WHERE kind = ? AND source_id = ?').get(kind, id);
+            return row ? Number(row.withdrawn) === 1 : null;
+        };
+        const hidden = express();
+        const pollHandler = createFunFeedHandler({ db, log: { warn() {} } });
+        let attempt = null;
+        hidden.get(FEED_PATH, (req, res) => {
+            attempt.res = res;
+            attempt.handled = pollHandler(req, res);
+            return attempt.handled;
+        });
+        const pollServer = await new Promise((resolve) => { const s = http.createServer(hidden); s.listen(0, '127.0.0.1', () => resolve(s)); });
+        // One poll that Network abandons: `stage` 'final' hangs up while the final eligibility read is about to run
+        // (the lock wait), 'receipt' right after the receipt INSERT and before the commit.
+        async function abandonedPoll(limit, stage = 'final') {
+            const origMany = db.many, origQuery = db.query;
+            let fired = false;
+            attempt = {};
+            const hangUp = async () => {
+                fired = true;
+                attempt.client.destroy();
+                const res = attempt.res;
+                if (!res.destroyed) await new Promise((resolve) => res.once('close', resolve));
+            };
+            if (stage === 'final') {
+                db.many = async function hangUpBeforeFinal(sql, params) {
+                    if (!fired && typeof sql === 'string' && sql.startsWith('WITH candidates AS')) await hangUp();
+                    return await origMany.call(db, sql, params);
+                };
+            } else {
+                db.query = async function hangUpAfterReceipt(sql, params) {
+                    const out = await origQuery.call(db, sql, params);
+                    if (!fired && typeof sql === 'string' && sql.includes('INSERT INTO fun_feed_publications')) await hangUp();
+                    return out;
+                };
+            }
+            try {
+                const got = await new Promise((resolve) => {
+                    attempt.client = http.request({ host: '127.0.0.1', port: pollServer.address().port, path: `${FEED_PATH}?limit=${limit}` }, (r) => resolve({ status: r.statusCode }));
+                    attempt.client.on('error', () => resolve({ status: 0 }));
+                    attempt.client.end();
+                });
+                await attempt.handled;
+                assert.equal(fired, true, `the poll was abandoned at ${stage}`);
+                assert.equal(got.status, 0, 'the client never received a status line');
+            } finally {
+                db.many = origMany;
+                db.query = origQuery;
+            }
+        }
+        const hideQuest = (id) => db.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [id]);
+        const showQuest = (id) => db.exec("UPDATE fun_quests SET visibility = 'public' WHERE id = $1", [id]);
+
+        try {
+            await check('a poll abandoned during the final read or before commit records nothing; the retry serves once', async () => {
+                for (const stage of ['final', 'receipt']) {
+                    await seedPair();
+                    await abandonedPoll(50, stage);
+                    assert.equal(await receiptCount(), 0, `abandoned at ${stage}: no item was delivered`);
+                    // Hidden before any delivered response: never a withdrawal for a quest or plan Network never had.
+                    await hideQuest(qid('J'));
+                    await db.exec("UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [pid('J')]);
+                    let r = await feed(50);
+                    assert.strictEqual(r.status, 200, r.text);
+                    assert.deepStrictEqual(r.json().items, []);
+                    assert.deepStrictEqual(r.json().withdrawn, [], `abandoned at ${stage}: no withdrawal for unsent rows`);
+                    assert.ok(!r.text.includes(qid('J')) && !r.text.includes(pid('J')));
+                    // Republished, Network's ordinary retry publishes both once, as first publications.
+                    await showQuest(qid('J'));
+                    await db.exec("UPDATE fun_plans SET status = 'voting' WHERE id = $1", [pid('J')]);
+                    await abandonedPoll(50, stage);
+                    assert.equal(await receiptCount(), 0);
+                    r = await feed(50);
+                    assert.deepStrictEqual(r.json().items.map((i) => i.type).sort(), ['plan', 'quest']);
+                    assert.deepStrictEqual(r.json().restored, []);
+                    assert.equal(await receiptCount(), 2);
+                    assert.equal(await withdrawnFlags(), 0);
+                    assert.strictEqual((await feed(50, { 'If-None-Match': r.headers.get('etag') })).status, 304);
+                    await abandonedPoll(50, stage);
+                    assert.equal(await receiptCount(), 2, 'an abandoned retry keeps the delivered receipts');
+                }
+            });
+
+            await check('an abandoned poll keeps prior delivered receipts and withdrawals and adds neither', async () => {
+                await reset();
+                const a = qid('P'), b = pid('P'), c = qid('Q');
+                await addQuest(a, 'kept-quest', 'Kept quest', { at: '2026-12-03T00:00:00.000Z' });
+                let r = await feed(50);
+                assert.deepStrictEqual(r.json().items.map((i) => i.id), [a]);
+                // A new plan only reaches an abandoned poll: A keeps its receipt, B gets none.
+                await addPlan(b, 'unsent-plan', 'Unsent plan', { at: '2026-12-05T00:00:00.000Z' });
+                await abandonedPoll(50, 'receipt');
+                assert.equal(await flagOf('quest', a), false);
+                assert.equal(await flagOf('plan', b), null, 'the unsent plan was never recorded');
+                await db.exec("UPDATE fun_plans SET status = 'cancelled' WHERE id = $1", [b]);
+                r = await feed(50);
+                assert.deepStrictEqual(r.json().items.map((i) => i.id), [a]);
+                assert.deepStrictEqual(r.json().withdrawn, [], 'no withdrawal for a plan never served');
+                // A withdrawal only an abandoned poll carried was never received: no restoration when A returns.
+                await addQuest(c, 'top-quest', 'Top quest', { at: '2026-12-10T00:00:00.000Z' });
+                await feed(50);
+                await hideQuest(a);
+                await abandonedPoll(50, 'final');
+                assert.equal(await flagOf('quest', a), false, 'the unsent withdrawal is not marked');
+                await showQuest(a);
+                r = await feed(1);
+                assert.deepStrictEqual(r.json().items.map((i) => i.id), [c]);
+                assert.deepStrictEqual(r.json().restored, [], 'Network never lost A, so nothing is restored');
+                // A delivered withdrawal stays marked through later abandoned polls and restores below the window.
+                await hideQuest(a);
+                r = await feed(50);
+                assert.deepStrictEqual(r.json().withdrawn, [{ id: a, type: 'quest' }]);
+                await showQuest(a);
+                await abandonedPoll(1, 'final');
+                await abandonedPoll(50, 'receipt');
+                assert.equal(await flagOf('quest', a), true, 'a delivered withdrawal is never unmarked');
+                r = await feed(1);
+                assert.deepStrictEqual(r.json().restored.map((i) => [i.id, i.at]), [[a, '2026-12-03T00:00:00.000Z']]);
+                assert.equal(await receiptCount(), 2);
+            });
+
+            await check('HEAD and every GET 304 validator leave withdrawals unmarked and keep delivered ones', async () => {
+                const modes = ['HEAD', '*', 'exact', 'weak', 'list', 'exact no-cache', 'weak HEAD'];
+                for (const mode of modes) {
+                    await reset();
+                    const a = qid('T'), d = qid('W');
+                    await addQuest(a, 'validator-old', 'Validator old', { at: '2026-12-03T00:00:00.000Z' });
+                    await addQuest(d, 'validator-new', 'Validator new', { at: '2026-12-10T00:00:00.000Z' });
+                    await feed(50);
+                    await hideQuest(a);
+                    const bodyless = async () => {
+                        const probe = await t.get('/api/v1/feed/public?limit=50', { method: 'HEAD' });
+                        assert.strictEqual(probe.status, 200, mode);
+                        const tag = probe.headers.get('etag');
+                        const inm = { '*': '*', exact: tag, weak: 'W/' + tag, list: '"other", W/' + tag, 'exact no-cache': tag, 'weak HEAD': 'W/' + tag }[mode];
+                        if (!inm) return;
+                        const headers = { 'If-None-Match': inm };
+                        if (mode === 'exact no-cache') headers['Cache-Control'] = 'no-cache';
+                        const r = await t.get('/api/v1/feed/public?limit=50', { method: mode === 'weak HEAD' ? 'HEAD' : 'GET', headers });
+                        assert.strictEqual(r.status, 304, mode);
+                        assert.equal(r.text, '');
+                    };
+                    await bodyless();
+                    assert.equal(await flagOf('quest', a), false, `${mode}: a withdrawal never received is not marked`);
+                    await showQuest(a);
+                    let r = await feed(1);
+                    assert.deepStrictEqual(r.json().items.map((i) => i.id), [d], mode);
+                    assert.deepStrictEqual(r.json().restored, [], `${mode}: no restoration of a row Network never lost`);
+                    // Delivered withdrawal, then the same bodyless requests: the mark and both receipts stay.
+                    await hideQuest(a);
+                    r = await feed(50);
+                    assert.deepStrictEqual(r.json().withdrawn, [{ id: a, type: 'quest' }], mode);
+                    await bodyless();
+                    assert.equal(await flagOf('quest', a), true, `${mode}: a delivered withdrawal stays marked`);
+                    await showQuest(a);
+                    r = await feed(1);
+                    assert.deepStrictEqual(r.json().restored.map((i) => i.id), [a], mode);
+                    assert.equal(await receiptCount(), 2, mode);
+                }
+            });
+
+            await check('50/100 restoration survives abandoned polls in both reader orders', async () => {
+                for (const watchers of [[50, 100], [100, 50]]) {
+                    await reset();
+                    const byRank = [];
+                    for (let rank = 1; rank <= 52; rank++) {
+                        const quest = rank % 2 === 1;
+                        const id = (quest ? qid : pid)('0').slice(0, -2) + String(rank).padStart(2, '0');
+                        const at = new Date(Date.UTC(2026, 11, 13, 12, -rank)).toISOString();
+                        await (quest ? addQuest : addPlan)(id, `rank-${rank}`, `Rank ${rank}`, { at });
+                        byRank.push({ id, at, type: quest ? 'quest' : 'plan' });
+                    }
+                    const tail = byRank.slice(48);
+                    const setTail = async (visible) => {
+                        for (const row of tail) {
+                            if (row.type === 'quest') await (visible ? showQuest : hideQuest)(row.id);
+                            else await db.exec('UPDATE fun_plans SET status = $2 WHERE id = $1', [row.id, visible ? 'voting' : 'cancelled']);
+                        }
+                    };
+                    const tuples = (items) => items.map(({ id, at }) => [id, at]);
+                    assert.equal((await feed(100)).json().items.length, 52);
+                    // Only abandoned polls see ranks 49–52 hidden: nothing is marked and nothing is restored later.
+                    await setTail(false);
+                    for (const width of watchers) await abandonedPoll(width, 'final');
+                    assert.equal(await withdrawnFlags(), 0, `${watchers}: abandoned withdrawals are not marked`);
+                    await setTail(true);
+                    for (const width of watchers) {
+                        const r = await feed(width);
+                        assert.deepStrictEqual(tuples(r.json().items), tuples(byRank.slice(0, width)), `${watchers} page at ${width}`);
+                        assert.deepStrictEqual(r.json().restored, [], `${watchers}: nothing to restore at ${width}`);
+                        assert.deepStrictEqual(r.json().withdrawn, []);
+                    }
+                    // A delivered withdrawal, then abandoned polls in this order: restorations still reach both readers.
+                    await setTail(false);
+                    assert.equal((await feed(50)).json().withdrawn.length, 4);
+                    await setTail(true);
+                    for (const width of watchers) await abandonedPoll(width, 'final');
+                    for (const width of watchers) await abandonedPoll(width, 'receipt');
+                    assert.equal(await withdrawnFlags(), 4, `${watchers}: delivered withdrawals stay marked`);
+                    for (const width of watchers) {
+                        const r = await feed(width);
+                        assert.deepStrictEqual(tuples(r.json().items), tuples(byRank.slice(0, width)), `${watchers} page at ${width}`);
+                        assert.deepStrictEqual(tuples(r.json().restored), tuples(byRank.slice(width)), `${watchers} restores at ${width}`);
+                        assert.deepStrictEqual(r.json().withdrawn, []);
+                    }
+                    // A new top row only abandoned polls saw is never recorded, so hiding it withdraws nothing.
+                    const top = qid('0').slice(0, -2) + '00';
+                    await addQuest(top, 'rank-0', 'Rank 0', { at: '2026-12-13T12:00:00.000Z' });
+                    for (const width of watchers) await abandonedPoll(width, 'receipt');
+                    assert.equal(await receiptCount(), 52, `${watchers}: prior receipts kept, none added`);
+                    await hideQuest(top);
+                    for (const width of watchers) assert.deepStrictEqual((await feed(width)).json().withdrawn, [], `${watchers} at ${width}`);
+                }
+            });
+        } finally {
+            await new Promise((resolve) => pollServer.close(resolve));
+        }
 
         await check('a first-seen quest or plan rejected by the final check leaves no receipt or public trace', async () => {
             await reset();
