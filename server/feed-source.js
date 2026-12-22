@@ -22,6 +22,13 @@
  * page limit it is listed in `restored: [item]` with its original `at`, so Network can restore it at its original
  * feed position without widening the page or re-listing unrelated history. Still-public history outside the page
  * limit is never withdrawn and is never needed in `restored`.
+ *
+ * Consumer acknowledgement: a reader that sends `X-Feed-Ack: 1` supports acknowledgement of ambiguous disconnects.
+ * Its 200 response carries an `ack` token and new publications are held in `fun_feed_pending_publications` instead
+ * of `fun_feed_publications`; POST /api/v1/feed/public/ack?ack=<token> promotes them after the reader has applied
+ * the response. A disconnect after the producer wrote the body (or a body the reader never applied) therefore
+ * leaves no receipt and can never produce a later withdrawal for an item nobody received. Readers without the
+ * header keep the immediate receipt behavior for compatibility.
  */
 const crypto = require('crypto');
 const { normaliseItem, FEED_PATH } = require('openvibe-shared/feed-source');
@@ -239,7 +246,31 @@ function createFunFeed({ db, origin = ORIGIN } = {}) {
                     [servedItems.map((it) => it.type), servedItems.map((it) => it.id)],
                 );
             };
-            return await finish({ items, withdrawn, restored: sortItems(restored) }, record);
+            // Ack-capable consumer: hold first publications under a delivery token until POST /ack confirms the
+            // response was applied. Legacy consumers keep the immediate receipt path above.
+            const recordPending = async (servedItems) => {
+                if (!servedItems.length) return null;
+                const token = crypto.randomBytes(16).toString('hex');
+                const res = await db.query(
+                    `WITH prune AS (
+                        DELETE FROM fun_feed_pending_publications WHERE created_at < now() - interval '1 day'
+                     ), ins AS (
+                        INSERT INTO fun_feed_pending_publications (token, kind, source_id)
+                        SELECT $1, s.kind, s.source_id
+                        FROM unnest($2::text[], $3::text[]) AS s(kind, source_id)
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM fun_feed_publications p WHERE p.kind = s.kind AND p.source_id = s.source_id
+                        )
+                        ON CONFLICT (token, kind, source_id) DO NOTHING
+                        RETURNING 1
+                     )
+                     SELECT COUNT(*)::int AS n FROM ins`,
+                    [token, servedItems.map((it) => it.type), servedItems.map((it) => it.id)],
+                );
+                const n = res && res.rows && res.rows[0] ? Number(res.rows[0].n) : 0;
+                return n > 0 ? token : null;
+            };
+            return await finish({ items, withdrawn, restored: sortItems(restored) }, record, recordPending);
         });
     }
 
@@ -303,8 +334,9 @@ class Unsent extends Error {
  * HEAD, every 304, and an attempt whose connection is already closed (Network's five-second poll timing out while
  * the final eligibility read waits for an edit's row lock) roll the whole transaction back, so they neither claim
  * items nobody received nor mark withdrawals nobody received; receipts committed by earlier delivered responses are
- * never touched. The connection is checked before and after the receipt write, so a close at any point before the
- * commit is caught; only a close after the commit, while the body is in flight, cannot be known here.
+ * never touched. A close after the commit while the body is in flight cannot be known here: a reader that sends
+ * `X-Feed-Ack: 1` gets an `ack` token on the 200 response and its new publications are only promoted to receipts
+ * by POST /api/v1/feed/public/ack after it has applied the response.
  */
 function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'Fun', now = () => Date.now(), log = console } = {}) {
     const feed = createFunFeed({ db, origin });
@@ -314,9 +346,10 @@ function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'F
         const gone = () => closed || res.destroyed === true || Boolean(req.socket && req.socket.destroyed);
         res.set({ 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         const limit = clampLimit(req.query && req.query.limit);
+        const ackMode = String((req.get && req.get('x-feed-ack')) || '').trim() === '1';
         let out;
         try {
-            out = await feed.serve({ limit }, async (snapshot, record) => {
+            out = await feed.serve({ limit }, async (snapshot, record, recordPending) => {
                 const { body, items } = representation(snapshot, { limit, origin, site, siteName });
                 const tag = `"${crypto.createHash('sha1').update(body).digest('base64url').slice(0, 27)}"`;
                 res.set({ ETag: tag });
@@ -327,8 +360,14 @@ function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'F
                 const notModified = matched || req.fresh;
                 const result = { body, notModified };
                 if (req.method !== 'GET' || notModified || gone()) throw new Unsent(result);
-                await record(items);
-                if (gone()) throw new Unsent(result);
+                if (ackMode) {
+                    const token = await recordPending(items);
+                    if (gone()) throw new Unsent(result);
+                    if (token) result.ack = token;
+                } else {
+                    await record(items);
+                    if (gone()) throw new Unsent(result);
+                }
                 return result;
             });
         } catch (err) {
@@ -344,8 +383,44 @@ function createFunFeedHandler({ db, origin = ORIGIN, site = 'fun', siteName = 'F
         if (gone()) return undefined;
         res.set({ 'Cache-Control': 'public, max-age=60' });
         if (out.notModified) return res.status(304).end();
-        return res.status(200).send(`${out.body.slice(0, -1)},"generated_at":"${new Date(now()).toISOString()}"}`);
+        return res.status(200).send(`${out.body.slice(0, -1)}${out.ack ? `,"ack":"${out.ack}"` : ''},"generated_at":"${new Date(now()).toISOString()}"}`);
     };
 }
 
-module.exports = { createFunFeed, createFunFeedHandler, feedItems, ORIGIN, PUBLIC_PLAN_STATUSES, FEED_PATH };
+const ACK_TOKEN_RE = /^[0-9a-f]{32}$/;
+const FEED_ACK_PATH = `${FEED_PATH}/ack`;
+
+/**
+ * POST /api/v1/feed/public/ack?ack=<token>: the consumer confirms it received and applied the 200 response that
+ * carried this token. New publications held for that delivery become real receipts atomically; repeating the
+ * acknowledgement is harmless. Unknown or expired tokens acknowledge nothing. Invalid tokens are 400, database
+ * failures are 503 feed.unavailable (the consumer retries).
+ */
+function createFunFeedAckHandler({ db, site = 'fun', log = console } = {}) {
+    if (!db || typeof db.tx !== 'function' || typeof db.query !== 'function') throw new TypeError('createFunFeedAckHandler: db.tx and db.query are required');
+    return async function funFeedAckHandler(req, res) {
+        res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        const token = String((req.query && req.query.ack) || '').trim();
+        if (!ACK_TOKEN_RE.test(token)) {
+            return res.status(400).send(JSON.stringify({ error: 'A valid feed acknowledgement token is required', code: 'feed.ack.invalid' }));
+        }
+        try {
+            const acknowledged = await db.tx(async () => {
+                const inserted = await db.query(
+                    `INSERT INTO fun_feed_publications (kind, source_id)
+                     SELECT kind, source_id FROM fun_feed_pending_publications WHERE token = $1
+                     ON CONFLICT (kind, source_id) DO NOTHING`,
+                    [token],
+                );
+                await db.query('DELETE FROM fun_feed_pending_publications WHERE token = $1', [token]);
+                return inserted && inserted.rowCount != null ? Number(inserted.rowCount) : 0;
+            });
+            return res.status(200).send(JSON.stringify({ ok: true, acknowledged }));
+        } catch (err) {
+            if (log && log.warn) log.warn(`[feed-source] ${site} ack: ${err && err.message}`);
+            return res.status(503).send(JSON.stringify({ error: 'The acknowledgement is not available right now', code: 'feed.unavailable' }));
+        }
+    };
+}
+
+module.exports = { createFunFeed, createFunFeedHandler, createFunFeedAckHandler, feedItems, ORIGIN, PUBLIC_PLAN_STATUSES, FEED_PATH, FEED_ACK_PATH };
