@@ -7,7 +7,7 @@
  * Defaults: Live channel @ada is live; two public chat lines; a Portland geocode; four OSM elements (museum, park,
  * café, playground); one Ticketmaster event; Today records an event and answers 201.
  *
- * A test changes state.channels / state.messages / state.elements / state.ticketmaster and reads state.requests
+ * A test changes state.channels / state.messages / state.elements / state.ticketmaster / state.overpassStatus and reads state.requests
  * (headers included) to check the User-Agent, caching and the one Today write.
  */
 const http = require('http');
@@ -81,6 +81,7 @@ async function startUpstreams() {
         ticketmaster: JSON.parse(JSON.stringify(DEFAULT_TICKETMASTER)),
         todayEvents: [],
         todayStatus: 201,
+        overpassStatus: 200,
         requests: [],
     };
 
@@ -130,6 +131,7 @@ async function startUpstreams() {
         }
 
         if (p === '/interpreter' || p === '/api/interpreter') {
+            if (state.overpassStatus !== 200) return json(state.overpassStatus, { error: 'overpass is down' });
             return json(200, { elements: state.elements, version: 0.6 });
         }
 
