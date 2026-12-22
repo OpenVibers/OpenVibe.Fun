@@ -40,6 +40,22 @@ function createPacer({ minIntervalMs, now = () => Date.now(), sleep = (ms) => ne
 }
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+/**
+ * Why an Overpass answer cannot be used, or null when it can. Overpass answers a query that timed out or ran out of memory
+ * with a 200 and a "runtime error" remark, often next to an empty or partial list; a proxy or a wrong path can answer 200
+ * with something that is not an element list at all. Neither may be saved over the last good answer or stop the next
+ * server from being asked. A list with no elements and no error remark is a real "nothing here" and is kept.
+ */
+function overpassProblem(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.elements)) return 'something that is not a list of places';
+    if (body.elements.some((el) => !el || typeof el !== 'object' || Array.isArray(el))) return 'a list of places with broken entries';
+    if (typeof body.remark === 'string' && /\berror\b/i.test(body.remark)) return 'an error in place of places';
+    return null;
+}
+
+/** Why a Nominatim search answer cannot be used, or null: it is always a list, empty when nothing matched. */
+const nominatimProblem = (body) => (Array.isArray(body) ? null : 'something that is not a list of places');
 const keyOf = (q) => String(q || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => Date.now(), log = console }) {
@@ -73,7 +89,8 @@ function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => 
         return { fetched_at: fetchedAt, expires_at: expiresAt };
     }
 
-    async function fetchJson(url, init = {}, { timeoutMs = osm.timeoutMs, minIntervalMs = osm.minIntervalMs, what = 'OpenStreetMap' } = {}) {
+    /** GET/POST one configured URL → its JSON. `problem(body)` names why a 200 answer cannot be used; it then fails like an error status. */
+    async function fetchJson(url, init = {}, { timeoutMs = osm.timeoutMs, minIntervalMs = osm.minIntervalMs, what = 'OpenStreetMap', problem = null } = {}) {
         let res;
         const paced = (fn) => (minIntervalMs ? pacerFor(url.toString(), minIntervalMs).run(fn) : fn());
         try {
@@ -90,11 +107,15 @@ function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => 
             throw new GuideError('fun.guide.upstream', `${what} could not be reached (${err && err.name === 'TimeoutError' ? 'timed out' : 'network error'})`);
         }
         if (!res.ok) throw new GuideError('fun.guide.upstream', `${what} answered ${res.status}`);
+        let body;
         try {
-            return await res.json();
+            body = await res.json();
         } catch {
             throw new GuideError('fun.guide.upstream', `${what} answered something that is not JSON`);
         }
+        const why = problem ? problem(body) : null;
+        if (why) throw new GuideError('fun.guide.upstream', `${what} answered ${why}`);
+        return body;
     }
 
     async function cached(key, fn, { ttlMs, failedWithinMs = 0, force = false, what = 'OpenStreetMap' } = {}) {
@@ -132,15 +153,19 @@ function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => 
         if (osm.email) params.set('email', osm.email);
         url.search = params.toString();
         const key = `nominatim:v1:${sha(`${keyOf(query)}:${limit}`)}`;
-        return cached(key, () => fetchJson(url, {}, { what: 'OpenStreetMap Nominatim' }), { ttlMs: osm.cacheTtlMs, failedWithinMs: osm.retryAfterMs, what: 'OpenStreetMap Nominatim' });
+        return cached(key, () => fetchJson(url, {}, { what: 'OpenStreetMap Nominatim', problem: nominatimProblem }), { ttlMs: osm.cacheTtlMs, failedWithinMs: osm.retryAfterMs, what: 'OpenStreetMap Nominatim' });
     }
 
-    /** One bounded Overpass query → its elements, cached by the exact query. Our own index first, then the public servers in order. */
+    /**
+     * One bounded Overpass query → its elements, cached by the exact query. Our own index first, then the public servers in
+     * order; an answer that is an error or not a list of elements counts as that server failing (overpassProblem), so the next
+     * one is asked and, when none can answer, the last good answer is served stale rather than overwritten.
+     */
     function overpass(query) {
         const body = `data=${encodeURIComponent(String(query))}`;
         const key = `overpass:v1:${sha(query)}`;
         const post = { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body };
-        const servers = [...(osm.placesUrl ? [[osm.placesUrl, { what: 'our places index', minIntervalMs: 0, timeoutMs: 5000 }]] : []), ...osm.overpassUrls.map((u) => [u, { what: 'OpenStreetMap Overpass' }])];
+        const servers = [...(osm.placesUrl ? [[osm.placesUrl, { what: 'our places index', minIntervalMs: 0, timeoutMs: 5000, problem: overpassProblem }]] : []), ...osm.overpassUrls.map((u) => [u, { what: 'OpenStreetMap Overpass', problem: overpassProblem }])];
         return cached(key, async () => {
             let failure;
             for (const [url, opts] of servers) {
@@ -175,4 +200,4 @@ function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => 
     return { geocode, overpass, ticketmaster, cacheGet, cachePut, cachedUntil, fetchJson, GuideError };
 }
 
-module.exports = { createUpstreams, createPacer, GuideError, sha, keyOf };
+module.exports = { createUpstreams, createPacer, GuideError, sha, keyOf, overpassProblem, nominatimProblem };

@@ -220,7 +220,10 @@ async function createApp(opts = {}) {
             if (req.path === '/.well-known/agent.json' || twinPath || twinFormat || twinAccept) return next();
             return next('router');
         });
-        agentLayer.mount(agent, { descriptor: require('./agent-descriptor'), render: require('./agent-pages').createAgentPages(ctx).renderPublicPage });
+        const agentPages = require('./agent-pages');
+        agentLayer.mount(agent, { descriptor: require('./agent-descriptor'), render: agentPages.createAgentPages(ctx).renderPublicPage });
+        // A twin of a failed page (the guide when OpenStreetMap cannot answer) keeps the page's status and no-store.
+        agent.use(agentPages.sendTwinProblem);
         app.use(agent);
     }
     app.use(require('./places/lists').createPlaceListRoutes(ctx));

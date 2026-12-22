@@ -8,7 +8,9 @@
  * café, playground); one Ticketmaster event; Today records an event and answers 201.
  *
  * A test changes state.channels / state.messages / state.elements / state.ticketmaster / state.overpassStatus and reads state.requests
- * (headers included) to check the User-Agent, caching and the one Today write.
+ * (headers included) to check the User-Agent, caching and the one Today write. state.overpassBody, when set, is what Overpass
+ * answers with a 200 in place of the elements (a "runtime error" remark, something that is not a list); state.geocodeBody the
+ * same for Nominatim's search.
  */
 const http = require('http');
 
@@ -82,6 +84,8 @@ async function startUpstreams() {
         todayEvents: [],
         todayStatus: 201,
         overpassStatus: 200,
+        overpassBody: null,
+        geocodeBody: null,
         requests: [],
     };
 
@@ -125,6 +129,7 @@ async function startUpstreams() {
 
         if (p === '/search') {
             const q = String(url.searchParams.get('q') || '').toLowerCase();
+            if (state.geocodeBody != null) return json(200, state.geocodeBody);
             if (q === 'nowhere') return json(200, []);
             const hit = state.geocode[q] || state.geocode[q.split(',')[0]] || null;
             return json(200, hit ? [hit] : []);
@@ -132,6 +137,7 @@ async function startUpstreams() {
 
         if (p === '/interpreter' || p === '/api/interpreter') {
             if (state.overpassStatus !== 200) return json(state.overpassStatus, { error: 'overpass is down' });
+            if (state.overpassBody != null) return json(200, state.overpassBody);
             return json(200, { elements: state.elements, version: 0.6 });
         }
 

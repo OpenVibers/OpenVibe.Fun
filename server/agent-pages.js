@@ -9,6 +9,15 @@ const { raw } = require('./render/html');
 const { renderPage } = require('./render/layout');
 const { homeJsonLd, DESCRIPTION } = require('./http/discovery');
 
+/**
+ * A page whose answer is a failure: the HTML route sends it with that status and `private, no-store`, so its twin must
+ * too. The shared layer's render() can only say "a page" (always a cacheable 200) or "none", so the renderer throws this
+ * with the rendered page and app.js answers it (sendTwinProblem) the way the HTML route answers.
+ */
+class TwinProblem extends Error {
+    constructor(status, page) { super(`twin answered ${status}`); this.status = status; this.page = page; }
+}
+
 function createAgentPages(ctx) {
     const { config, store, upstreams, guide } = ctx;
     const base = () => String(config.baseUrl).replace(/\/+$/, '');
@@ -37,7 +46,7 @@ function createAgentPages(ctx) {
             accessible: query.get('accessible') === '1', rainy: query.get('rainy') === '1',
             kids: query.get('kids') === '1', cheap: query.get('cheap') === '1',
         };
-        let result = null; let problem = null;
+        let result = null; let problem = null; let status = 200;
         if (values.q.trim()) {
             try {
                 result = await guide.search({
@@ -46,14 +55,21 @@ function createAgentPages(ctx) {
                 });
             } catch (err) {
                 problem = (err && err.message) || 'The guide could not answer just now.';
+                status = (err && err.status) || 502;
             }
         }
-        return page('/guide', {
+        const out = page('/guide', {
             index: true, title: 'The local guide',
             description: config.ticketmaster && config.ticketmaster.enabled ? 'What\'s fun near me? Places from OpenStreetMap and events from Ticketmaster, with a map, times and links.' : 'What\'s fun near me? Places from OpenStreetMap, with a map and a link for every one.',
             jsonLd: [seo.jsonLd.webPage({ name: 'The local guide', url: `${base()}/guide`, description: config.ticketmaster && config.ticketmaster.enabled ? 'Places from OpenStreetMap and local events from Ticketmaster.' : 'Places from OpenStreetMap, with a map link for each.', siteUrl: base() })],
             body: raw(views.guide({ values, result, error: problem, events: Boolean(config.ticketmaster && config.ticketmaster.enabled) })),
         });
+        // As /guide in HTML (server/http/pages.js): a search that failed is that error's status and never kept.
+        if (status !== 200) {
+            const search = query.toString();
+            throw new TwinProblem(status, { ...out, canonical: `${base()}/guide${search ? `?${search}` : ''}` });
+        }
+        return out;
     }
 
     async function renderPublicPage(rawPath, { query } = {}) {
@@ -130,4 +146,21 @@ function createAgentPages(ctx) {
     return { renderPublicPage };
 }
 
-module.exports = { createAgentPages };
+/**
+ * Express error handler for the agent router: a TwinProblem is sent as Markdown with the page's own status and the
+ * HTML route's no-store policy, by name (/guide.md), by ?format=markdown and by Accept alike. Anything else goes on.
+ */
+function sendTwinProblem(err, req, res, next) {
+    if (!(err instanceof TwinProblem)) return next(err);
+    const agentLayer = require('openvibe-shared/agent-layer');
+    const cache = require('openvibe-shared/cache-policy');
+    const { html, title, canonical } = err.page;
+    res.status(err.status);
+    res.set('Cache-Control', cache.htmlHeaders({ private: true }));
+    res.set('Vary', 'Cookie, Accept');
+    res.set('Content-Type', 'text/markdown; charset=utf-8');
+    res.set('Link', `<${canonical.replace(/[<>"\r\n]/g, encodeURIComponent)}>; rel="canonical"`);
+    return res.end(req.method === 'HEAD' ? undefined : agentLayer.markdownTwin({ html, title, canonical }));
+}
+
+module.exports = { createAgentPages, sendTwinProblem, TwinProblem };
