@@ -360,7 +360,7 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/plans/:slug/today', guard, async (req, res) => {
-        const out = await store.planForToday(String(req.params.slug || ''));
+        const out = await store.planForToday(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
         if (!out) return notFound(req, res);
         if (out.error === 'not_decided') return renderPlan(req, res, { problem: 'Decide the plan before adding it to Today.', status: 409 });
         if (!out.winner) return renderPlan(req, res, { problem: 'This plan has no chosen option.', status: 409 });
@@ -382,7 +382,7 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/plans/:slug/report', guard, async (req, res) => {
-        const plan = await store.planBySlug(String(req.params.slug || ''));
+        const plan = await store.planForReader(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
         if (!plan) return notFound(req, res);
         const b = req.body || {};
         const out = await store.createReport({ targetKind: 'plan', targetId: plan.id, subject: req.viewer.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });

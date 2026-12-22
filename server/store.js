@@ -153,6 +153,16 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         }
         return false;
     }
+    /**
+     * The plan by its slug, or null for a reader who may not see it. Slugs come from titles, so a private plan's slug is
+     * easy to guess: every write and lookup on a plan answers "No such plan" to anyone who could not open its page.
+     */
+    async function planForReader(slug, { subject = null, staff = false } = {}, t) {
+        const plan = await planBySlug(slug, t);
+        if (!plan) return null;
+        const owner = Boolean(subject && plan.owner_subject === subject);
+        return await readerMaySee('plan', plan.slug, plan.visibility, { subject, staff, owner }) ? plan : null;
+    }
     async function planById(id, t) {
         return await q(t).maybe('SELECT * FROM fun_plans WHERE id = $1', [String(id || '')]);
     }
@@ -555,7 +565,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         const t = clean(title, 120);
         if (t.length < 1 || t.length > 120) return refusal(400, 'fun.plan.invalid', 'option title must be 1 to 120 characters', 'title');
         return await s.tx(async (tx) => {
-            const plan = await planBySlug(slug, tx);
+            const plan = await planForReader(slug, { subject, staff }, tx);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && plan.owner_subject !== subject) return refusal(403, 'fun.plan_owner', 'Only the plan owner can add an option.');
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
@@ -609,7 +619,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
 
     async function decidePlan({ slug, subject, staff = false }) {
         return await s.tx(async (t) => {
-            const plan = await planBySlug(slug, t);
+            const plan = await planForReader(slug, { subject, staff }, t);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && plan.owner_subject !== subject) return refusal(403, 'fun.plan_owner', 'Only the plan owner can decide it.');
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
@@ -671,8 +681,8 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         };
     }
 
-    async function planForToday(slug) {
-        const plan = await planBySlug(slug);
+    async function planForToday(slug, { subject = null, staff = false } = {}) {
+        const plan = await planForReader(slug, { subject, staff });
         if (!plan) return null;
         if (plan.status !== 'decided' || !plan.winner_option_id) return { plan: wirePlan(plan), error: 'not_decided' };
         const options = (await db.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [plan.id])).map((o) => wireOption(o));
@@ -682,7 +692,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     /** Staff takes a plan down; its owner removes it (12-07: an owner had no way to remove a plan of their own). */
     async function hidePlan({ slug, staff = false, subject = null }) {
         return await s.tx(async (t) => {
-            const plan = await planBySlug(slug, t);
+            const plan = await planForReader(slug, { subject, staff }, t);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && !(subject && plan.owner_subject === subject)) return refusal(403, 'fun.staff_required', 'Only its owner or staff can remove a plan.');
             // removed is cancelled: 'hidden' alone is also how "Only me" is kept, so it cannot mean removed
@@ -747,7 +757,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
 
     return {
         wireBoard, wireQuest, wirePlan, wireOption, wireReport, wireReward,
-        byQuestSlug, byQuestId, boardById, planBySlug, planById, uniqueSlug,
+        byQuestSlug, byQuestId, boardById, planBySlug, planForReader, planById, uniqueSlug,
         createBoard, boardForSubject, boardPage, openBoardsForChat, createSuggestion, questsForSubject,
         castQuestVote, recordQuestCheck, acceptQuest, setQuestStatus, verifyQuest, hideQuest, questForPage,
         listQuests, featuredQuests,

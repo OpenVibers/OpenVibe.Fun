@@ -119,6 +119,32 @@ const { boot, check, done } = require('./helpers/boot');
             const refused = await t.get(`/plans/${other.json().slug}/hide`, { as: kim, form: { go: '1' } });
             assert.ok(refused.status >= 400, 'nobody removes somebody else\'s plan');
         });
+        await check('a private plan\'s guessable slug tells a stranger nothing: Today, options, decide, report and remove are "No such plan"', async () => {
+            // A slug comes from the title, so "Only me" must hold for every route, not only the page and the vote
+            const r = await t.get('/api/v1/plans', { as: kim, json: { title: 'Secret birthday dinner', starts_at: future, timezone: 'UTC', visibility: 'hidden', options: [{ title: 'Noodle bar' }, { title: 'Taco place' }] } });
+            assert.strictEqual(r.status, 201, r.text);
+            const p = r.json();
+            assert.strictEqual(p.slug, 'secret-birthday-dinner');
+            assert.strictEqual((await t.get(`/api/v1/plans/${p.slug}/vote`, { as: kim, json: { option_id: p.options[0].id } })).status, 200);
+            assert.strictEqual((await t.get(`/api/v1/plans/${p.slug}/decide`, { as: kim, json: {} })).status, 200);
+            const before = t.upstreams.state.todayEvents.length;
+            for (const [route, body] of [['today', {}], ['options', { title: 'Pizza' }], ['decide', {}], ['report', { kind: 'spam', reason: 'Just looking' }]]) {
+                const x = await t.get(`/api/v1/plans/${p.slug}/${route}`, { as: bo, json: body });
+                assert.strictEqual(x.status, 404, `${route}: ${x.text}`);
+                assert.strictEqual(x.json().code, 'fun.plan_not_found', route);
+            }
+            for (const route of ['today', 'options', 'decide', 'report', 'hide']) {
+                const x = await t.get(`/plans/${p.slug}/${route}`, { as: bo, form: { go: '1', title: 'Pizza', reason: 'Just looking' } });
+                assert.strictEqual(x.status, 404, `page ${route}: ${x.status}`);
+                assert.ok(!x.text.includes('Secret birthday dinner') && !x.text.includes('Noodle bar'), `page ${route} shows nothing of it`);
+            }
+            assert.strictEqual(t.upstreams.state.todayEvents.length, before, 'nothing went to a stranger\'s Today');
+            assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*)::int FROM fun_reports WHERE target_id = $1', [p.id])), 0);
+            assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*)::int FROM fun_plan_options WHERE plan_id = $1', [p.id])), 2);
+            assert.strictEqual(await t.ctx.s.db.value('SELECT status FROM fun_plans WHERE id = $1', [p.id]), 'decided');
+            const mine = await t.get(`/api/v1/plans/${p.slug}/today`, { as: kim, json: {} });
+            assert.strictEqual(mine.status, 201, mine.text);
+        });
     } finally {
         await t.close();
     }

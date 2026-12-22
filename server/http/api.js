@@ -309,7 +309,7 @@ function createApi(ctx) {
     });
 
     r.post('/plans/:slug/today', requirePerson, async (req, res) => {
-        const out = await store.planForToday(String(req.params.slug || ''));
+        const out = await store.planForToday(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
         if (!out) return problem(res, 404, 'fun.plan_not_found', 'No such plan.');
         if (out.error === 'not_decided') return problem(res, 409, 'fun.plan_not_decided', 'Decide the plan before adding it to Today.');
         if (!out.winner) return problem(res, 409, 'fun.plan_no_winner', 'This plan has no chosen option.');
@@ -332,7 +332,7 @@ function createApi(ctx) {
     });
 
     r.post('/plans/:slug/report', requirePerson, async (req, res) => {
-        const plan = await store.planBySlug(String(req.params.slug || ''));
+        const plan = await store.planForReader(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
         if (!plan) return problem(res, 404, 'fun.plan_not_found', 'No such plan.');
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await store.createReport({ targetKind: 'plan', targetId: plan.id, subject: req.principal.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
