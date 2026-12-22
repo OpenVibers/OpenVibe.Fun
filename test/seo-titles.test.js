@@ -10,6 +10,7 @@ process.env.NO_PROXY = '127.0.0.1,localhost';
 const assert = require('assert');
 const http = require('http');
 const express = require('express');
+const { boot } = require('./helpers/boot');
 const { renderPage } = require('../server/render/layout');
 const { createDiscoveryRoutes, publicPages, DESCRIPTION } = require('../server/http/discovery');
 const { createPageRoutes } = require('../server/http/pages');
@@ -21,6 +22,19 @@ const metaOf = (html, name) => decode((html.match(new RegExp(`<meta (?:name|prop
 
 const config = { baseUrl: 'https://openvibe.fun' };
 const page = (o) => String(renderPage({ config, index: true, viewer: { kind: 'anonymous' }, path: '/', body: '<p>x</p>', ...o }));
+
+function recipesFor(llms) {
+    const block = /## Command line[\s\S]*?```sh\n([\s\S]*?)```/.exec(llms);
+    assert.ok(block, 'llms.txt has a fenced Command line shell block');
+    const commands = block[1].split('\n').map((line) => line.trim()).filter((line) => line.startsWith('curl '));
+    assert.strictEqual(commands.length, 3, 'three curl recipes');
+    assert.deepStrictEqual(commands, [
+        `curl -fsS "https://openvibe.fun/api/v1/quests?limit=5" | jq '.count'`,
+        `curl -fsS "https://openvibe.fun/api/v1/plans?limit=5" | jq '.count'`,
+        `curl -fsS -H "Accept: text/markdown" "https://openvibe.fun/guide" | head -20`,
+    ], 'all three complete printed recipes match exactly');
+    return commands;
+}
 
 function get(server, path) {
     return new Promise((resolve, reject) => {
@@ -118,6 +132,52 @@ function get(server, path) {
         assert.strictEqual(metaOf(rendered.html, 'og:description'), DESCRIPTION, 'agent og:description is the shared copy');
         assert.strictEqual(metaOf(rendered.html, 'twitter:description'), DESCRIPTION, 'agent twitter:description is the shared copy');
         assert.ok(!rendered.html.split('</head>')[0].includes('Something to do, alone, together, or live: IRL quests'), 'old description is gone from the agent twin head');
+    });
+
+    await check('the served llms.txt recipes work cold and warm against the booted server with Node HTTP', async () => {
+        const t = await boot();
+        try {
+            const llms = await t.get('/llms.txt');
+            assert.strictEqual(llms.status, 200);
+            recipesFor(llms.text);
+            const questsRes = await t.get('/api/v1/quests?limit=5');
+            assert.strictEqual(questsRes.status, 200, 'quests recipe endpoint answers');
+            const quests = JSON.parse(questsRes.text);
+            assert.ok(Number.isInteger(quests.count), 'quests recipe jq .count is a numeric count');
+            const plansRes = await t.get('/api/v1/plans?limit=5');
+            assert.strictEqual(plansRes.status, 200, 'plans recipe endpoint answers');
+            assert.match(plansRes.headers.get('content-type') || '', /application\/json/);
+            const plans = JSON.parse(plansRes.text);
+            assert.ok(Number.isInteger(plans.count), 'plans recipe jq .count is a numeric count');
+            const warmQuestsRes = await t.get('/api/v1/quests?limit=5');
+            assert.strictEqual(warmQuestsRes.status, 200, 'warm quests fetch succeeds');
+            assert.match(warmQuestsRes.headers.get('content-type') || '', /application\/json/);
+            assert.strictEqual(JSON.parse(warmQuestsRes.text).count, quests.count, 'warm quests fetch matches cold');
+            const warmPlansRes = await t.get('/api/v1/plans?limit=5');
+            assert.strictEqual(warmPlansRes.status, 200, 'warm plans fetch succeeds');
+            assert.match(warmPlansRes.headers.get('content-type') || '', /application\/json/);
+            assert.strictEqual(JSON.parse(warmPlansRes.text).count, plans.count, 'warm plans fetch matches cold');
+
+            // Warm the shared /guide page cache with HTML first, then fetch Accept: text/markdown twice; the HTML
+            // page remains HTML afterward. Every repeat response must be an HTTP success.
+            const html = await t.get('/guide', { headers: { Accept: 'text/html' } });
+            assert.strictEqual(html.status, 200);
+            assert.match(html.headers.get('content-type') || '', /^text\/html/);
+            const coldGuideRes = await t.get('/guide', { headers: { Accept: 'text/markdown' } });
+            assert.strictEqual(coldGuideRes.status, 200);
+            assert.match(coldGuideRes.headers.get('content-type') || '', /^text\/markdown/);
+            const coldGuide = coldGuideRes.text;
+            assert.match(coldGuide, /^---\n[\s\S]*title:/, 'Markdown recipe returns the Markdown twin, not HTML');
+            assert.ok(coldGuide.split('\n').slice(0, 20).join('\n').trim().length > 0, 'Markdown recipe has content in the first 20 lines');
+            assert.ok(!/<\/?(?:html|head|body)\b/i.test(coldGuide), 'Markdown recipe returns no HTML');
+            const warmGuideRes = await t.get('/guide', { headers: { Accept: 'text/markdown' } });
+            assert.strictEqual(warmGuideRes.status, 200, 'warm Markdown recipe fetch succeeds');
+            assert.match(warmGuideRes.headers.get('content-type') || '', /^text\/markdown/);
+            assert.strictEqual(warmGuideRes.text, coldGuide, 'warm Markdown recipe matches cold');
+            const htmlAgain = await t.get('/guide', { headers: { Accept: 'text/html' } });
+            assert.strictEqual(htmlAgain.status, 200, 'repeat HTML fetch succeeds');
+            assert.match(htmlAgain.headers.get('content-type') || '', /^text\/html/);
+        } finally { await t.close(); }
     });
 
     if (failed) { console.log(`\n${failed} failed`); process.exit(1); }
