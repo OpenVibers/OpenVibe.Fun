@@ -30,6 +30,7 @@ const statusBadge = (s) => `<span class="fu-status fu-status-${esc(s)}">${esc(ST
 const categoryLabel = (c) => esc(CATEGORY_LABEL[c] || c || 'Near me');
 const day = (iso) => (iso ? esc(String(iso).slice(0, 10)) : '—');
 const when = (iso) => (iso ? esc(String(iso).replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC')) : '—');
+const fetched = (iso) => (iso ? `<time datetime="${esc(iso)}">${when(iso)}</time>` : 'at an unknown time');
 const pct = (n, total) => (total ? Math.round((Number(n) / Number(total)) * 100) : 0);
 const safeHttp = (v) => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : null);
 
@@ -183,14 +184,17 @@ function guide({ values = {}, result = null, error = null, events = false } = {}
 </form>
 ${error ? `<p class="fu-note is-bad" role="alert">${esc(error)}</p>` : ''}
 ${result ? `<section class="fu-section" id="fu-guide-results" aria-labelledby="fu-guide-results-h">
-<div class="fu-head-row"><h2 id="fu-guide-results-h">${esc(result.location.display_name || result.location.name || 'Near you')}</h2><span class="fu-count">${result.results.length} ${result.results.length === 1 ? 'place' : 'places'}${result.cached ? ' · cached' : ''}</span></div>
+<div class="fu-head-row"><h2 id="fu-guide-results-h">${esc(result.location.display_name || result.location.name || 'Near you')}</h2><span class="fu-count">${result.results.length} ${result.results.length === 1 ? 'place' : 'places'}</span></div>
+${result.location_stale ? `<p class="fu-note" role="status" id="fu-guide-location-stale">OpenStreetMap's place search is not answering just now, so where “${esc(result.location.name || '')}” is comes from the last answer we saved, from ${fetched(result.location.geocoded_at)}.</p>` : ''}
+${result.stale ? `<p class="fu-note" role="status" id="fu-guide-stale">OpenStreetMap is not answering just now, so these places are the last answer we saved, from ${fetched(result.fetched_at)}. Some may have changed.</p>` : ''}
+${result.partial ? `<p class="fu-note" role="status" id="fu-guide-partial">OpenStreetMap is not answering just now, so these places come from OpenVibe's own copy, which does not keep every kind you asked for. Some places may be missing.</p>` : ''}
 ${miniMap(result.results)}
 ${result.results.length ? `<ol class="fu-places" id="fu-guide-places">${result.results.map(placeCard).join('')}</ol>` : empty('Nothing matched those filters in this radius. Try a wider radius or another kind.', '/guide', 'Change the filters')}
 ${result.events_configured ? `<section class="fu-events-sec" id="fu-guide-events" aria-labelledby="fu-guide-events-h"><h2 id="fu-guide-events-h">Events</h2>
 ${result.events.length ? `<ol class="fu-events">${result.events.map(eventCard).join('')}</ol>` : '<p class="fu-muted">No events in this radius in the next 30 days.</p>'}
 ${result.events_error ? `<p class="fu-fine">Event source unavailable just now: ${esc(result.events_error)}</p>` : ''}
 </section>` : ''}
-<p class="fu-fine">© OpenStreetMap contributors · ODbL 1.0. ${result.events_configured ? 'Event data from Ticketmaster Discovery.' : ''}</p>
+<p class="fu-fine" id="fu-guide-source">Places within ${esc(String(Number(result.radius_km) || ''))} km from OpenStreetMap, fetched ${fetched(result.fetched_at)}. © OpenStreetMap contributors · ODbL 1.0. ${result.events_configured ? 'Event data from Ticketmaster Discovery.' : ''}</p>
 </section>` : ''}
 </div>`;
 }

@@ -149,7 +149,9 @@ usage policies:
 - **Pace:** `createPacer` serialises calls per host, at least `FUN_OSM_MIN_INTERVAL_MS` (1000 ms) apart; Ticketmaster
   has its own interval.
 - **Cache:** every answer is in `fun_geo_cache` for `FUN_GEO_CACHE_TTL_MS` (7 days OSM, 15 minutes Ticketmaster); the
-  last answer is served stale if the host is down.
+  last answer is served stale if the host is down. Such an answer is labelled (`stale` for the places,
+  `location_stale` for where a place name is) and sent `no-store`; an expired "no such place" with Nominatim down is a
+  502, not a 404.
 - **Bound:** one `around:<radius>,<lat>,<lon>` query with a small set of tags, `out center tags`, never a bulk
   download. The radius is capped by `FUN_GUIDE_MAX_RADIUS_KM`.
 - **Credit:** every API answer and page shows © OpenStreetMap contributors, ODbL 1.0, and links back.
