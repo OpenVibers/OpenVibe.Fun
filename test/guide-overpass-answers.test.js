@@ -6,13 +6,20 @@
  * next server was never asked. Now it counts as that server failing: the next one is asked, the last good answer is
  * served (marked stale) when none can answer, and with nothing saved the search is an error, not an empty page. A real
  * empty list is still kept.
+ *
+ * The same holds for a list whose records are not places (no type, id or point), for Nominatim matches without a point, and
+ * for an answer saved before these checks: it is read back as a miss and asked again, never served as "nothing here" or as
+ * the stale fallback. Our own index's part answer ("not kept here: …", OpenVibe.Sources) is not the whole answer: the public
+ * servers are asked, and only when none can answer in full is it served, marked partial and unsaved, if it found anything.
  */
 const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
-const { overpassProblem } = require('../server/guide/upstream');
+const { overpassProblem, overpassPartial, nominatimProblem, sha } = require('../server/guide/upstream');
 
 const RUNTIME_ERROR = { version: 0.6, remark: 'runtime error: Query timed out in "query" at line 3 after 26 seconds.', elements: [] };
+const NOT_KEPT = 'not kept here: nwr["amenity"="planetarium"](around:3000,45.5,-122.6);';
+const OWN_PLACE = { type: 'node', id: 77, lat: 45.518, lon: -122.679, tags: { name: 'Our Partial Gallery', tourism: 'gallery' } };
 
 (async () => {
     // Our own places index comes first (OV_PLACES_URL); it answers `own.body` with a 200, or a 404 when that is null.
@@ -55,6 +62,10 @@ const RUNTIME_ERROR = { version: 0.6, remark: 'runtime error: Query timed out in
             ['no list of elements', { version: 0.6 }],
             ['a list with broken entries', { elements: [null, 'x'] }],
             ['a bare string', '<html>busy</html>'],
+            ['records that are not places (no type, id or point)', { elements: [{}, { tags: { name: 'x' } }] }],
+            ['a node without a point', { elements: [{ type: 'node', id: 5, tags: { name: 'Nowhere', tourism: 'museum' } }] }],
+            ['a record with a broken id, point or tags', { elements: [{ type: 'node', id: 'x', lat: 45.5, lon: -122.6 }, { type: 'way', id: 6, center: { lat: 'north' } }, { type: 'node', id: 7, lat: 45.5, lon: -122.6, tags: 'museum' }] }],
+            ['ways and relations with nowhere on the map', { elements: [{ type: 'way', id: 8, tags: { name: 'A' } }, { type: 'relation', id: 9, tags: { name: 'B' } }] }],
         ];
         for (const [i, [what, body]] of bad.entries()) {
             await check(`every server answers 200 with ${what}: the saved places are kept and served as stale`, async () => {
@@ -101,10 +112,137 @@ const RUNTIME_ERROR = { version: 0.6, remark: 'runtime error: Query timed out in
             t.upstreams.state.elements = saved;
         });
 
-        await check('our own index\'s "not kept here" remark is not an error', () => {
-            assert.strictEqual(overpassProblem({ remark: 'not kept here: nwr["amenity"="planetarium"](around:3000,45.5,-122.6);', elements: [] }), null);
+        await check('nothing saved and every server answers 200 with records that are not places: a 502, not an empty answer, and nothing saved', async () => {
+            t.upstreams.state.overpassBody = { elements: [{ tags: { name: 'x' } }] };
+            const r = await t.get('/api/v1/guide?q=portland&radius=6.5');
+            assert.strictEqual(r.status, 502, r.text);
+            assert.strictEqual(r.json().code, 'fun.guide.upstream');
+            t.upstreams.state.overpassBody = null;
+        });
+
+        for (const [i, [what, body]] of [['a runtime error remark with an empty list', RUNTIME_ERROR], ['records that are not places', { elements: [{}] }], ['our own index\'s part answer', { remark: NOT_KEPT, elements: [] }]].entries()) {
+            await check(`an answer saved before the checks (${what}) is not served as fresh: the servers are asked and their places shown`, async () => {
+                const path = `/api/v1/guide?q=portland&radius=${2.25 + i}`;
+                t.upstreams.state.overpassBody = null;
+                const first = (await t.get(path)).json();
+                assert.ok(first.results.length > 0);
+                await db.exec('UPDATE fun_geo_cache SET body = $1::jsonb WHERE key = $2', [JSON.stringify(body), `overpass:v1:${sha(first.query)}`]);
+                const asked = open();
+                const r = await t.get(path);
+                assert.strictEqual(r.status, 200, r.text);
+                const out = r.json();
+                assert.deepStrictEqual(out.results.map((x) => x.name), first.results.map((x) => x.name));
+                assert.deepStrictEqual([out.stale, out.cached], [false, false]);
+                assert.strictEqual(open(), asked + 1, 'asked again in place of the bad saved answer');
+            });
+        }
+
+        await check('an expired answer saved before the checks, and every server failing: a 502, not that answer as stale', async () => {
+            const path = '/api/v1/guide?q=portland&radius=9.5';
+            t.upstreams.state.overpassBody = null;
+            const first = (await t.get(path)).json();
+            assert.ok(first.results.length > 0);
+            await db.exec("UPDATE fun_geo_cache SET body = $1::jsonb, expires_at = now() - interval '1 minute' WHERE key = $2", [JSON.stringify(RUNTIME_ERROR), `overpass:v1:${sha(first.query)}`]);
+            t.upstreams.state.overpassStatus = 503;
+            const r = await t.get(path);
+            assert.strictEqual(r.status, 502, r.text);
+            t.upstreams.state.overpassStatus = 200;
+        });
+
+        await check('our own index answers part of the question with places: the public server is asked and its whole answer shown and saved', async () => {
+            own.body = { version: 0.6, remark: NOT_KEPT, elements: [OWN_PLACE] };
+            const before = own.asked;
+            const asked = open();
+            const r = await t.get('/api/v1/guide?q=portland&radius=3.75');
+            assert.strictEqual(r.status, 200, r.text);
+            const out = r.json();
+            assert.ok(out.results.some((x) => x.name === 'City Museum'), JSON.stringify(out.results.map((x) => x.name)));
+            assert.ok(!out.results.some((x) => x.name === 'Our Partial Gallery'));
+            assert.deepStrictEqual([out.partial, out.stale, own.asked - before, open() - asked], [false, false, 1, 1]);
+            const again = (await t.get('/api/v1/guide?q=portland&radius=3.75')).json();
+            assert.deepStrictEqual([again.cached, again.results.map((x) => x.name)], [true, out.results.map((x) => x.name)]);
+            own.body = null;
+        });
+
+        await check('our own index answers part of the question with nothing: the public server is asked, not "nothing here"', async () => {
+            own.body = { version: 0.6, remark: NOT_KEPT, elements: [] };
+            const r = await t.get('/api/v1/guide?q=portland&radius=4.75');
+            assert.strictEqual(r.status, 200, r.text);
+            assert.ok(r.json().results.some((x) => x.name === 'City Museum'));
+            assert.strictEqual(r.json().partial, false);
+            own.body = null;
+        });
+
+        await check('a part answer with places and no public server answering, nothing saved: served marked partial, never saved', async () => {
+            own.body = { version: 0.6, remark: NOT_KEPT, elements: [OWN_PLACE] };
+            t.upstreams.state.overpassStatus = 503;
+            const rows = (await overpassRows()).length;
+            const r = await t.get('/api/v1/guide?q=portland&radius=5.75');
+            assert.strictEqual(r.status, 200, r.text);
+            assert.deepStrictEqual([r.json().results.map((x) => x.name), r.json().partial, r.json().stale], [['Our Partial Gallery'], true, false]);
+            assert.strictEqual((await overpassRows()).length, rows, 'the part answer is not saved');
+            const page = await t.get('/guide?q=portland&radius=5.75');
+            assert.strictEqual(page.status, 200);
+            assert.ok(page.text.includes('id="fu-guide-partial"'), 'the page says some places may be missing');
+            t.upstreams.state.overpassStatus = 200;
+            own.body = null;
+        });
+
+        await check('a part answer with nothing and no public server answering, nothing saved: a 502, not "nothing here"', async () => {
+            own.body = { version: 0.6, remark: NOT_KEPT, elements: [] };
+            t.upstreams.state.overpassStatus = 503;
+            const r = await t.get('/api/v1/guide?q=portland&radius=6.75');
+            assert.strictEqual(r.status, 502, r.text);
+            t.upstreams.state.overpassStatus = 200;
+            own.body = null;
+        });
+
+        await check('a part answer and no public server answering, a whole answer saved: the saved one is served stale and kept', async () => {
+            const path = '/api/v1/guide?q=portland&radius=7.75';
+            const first = (await t.get(path)).json();
+            assert.ok(first.results.length > 0);
+            await db.exec("UPDATE fun_geo_cache SET expires_at = now() - interval '1 minute' WHERE key LIKE 'overpass:%'");
+            const before = await overpassRows();
+            own.body = { version: 0.6, remark: NOT_KEPT, elements: [OWN_PLACE] };
+            t.upstreams.state.overpassStatus = 503;
+            const out = (await t.get(path)).json();
+            assert.deepStrictEqual([out.stale, out.partial, out.fetched_at], [true, false, first.fetched_at]);
+            assert.deepStrictEqual(out.results.map((x) => x.name), first.results.map((x) => x.name));
+            assert.deepStrictEqual(await overpassRows(), before, 'nothing saved was overwritten');
+            t.upstreams.state.overpassStatus = 200;
+            own.body = null;
+        });
+
+        await check('the checks themselves: an error is not a part answer, a part answer is not an error, matches need a point', () => {
+            assert.strictEqual(overpassProblem({ remark: NOT_KEPT, elements: [] }), null);
+            assert.strictEqual(overpassPartial({ remark: NOT_KEPT, elements: [] }), true);
+            assert.strictEqual(overpassPartial({ elements: [] }), false);
+            assert.strictEqual(overpassPartial(RUNTIME_ERROR), false);
             assert.strictEqual(overpassProblem({ elements: [] }), null);
+            assert.strictEqual(overpassProblem({ elements: [{ type: 'way', id: 3, center: { lat: 45.5, lon: -122.6 } }, { type: 'relation', id: 4 }] }), null, 'a relation without a center is skipped, not broken');
             assert.ok(overpassProblem(RUNTIME_ERROR));
+            assert.strictEqual(nominatimProblem([]), null);
+            assert.strictEqual(nominatimProblem([{ lat: '45.5', lon: '-122.6' }]), null);
+            assert.ok(nominatimProblem([{ display_name: 'Portland' }]));
+            assert.ok(nominatimProblem([{ lat: '', lon: '-122.6' }]));
+        });
+
+        await check('Nominatim answers 200 with matches that have no point: a 502, and nothing is saved', async () => {
+            t.upstreams.state.geocodeBody = [{ display_name: 'Tacoma, Washington' }];
+            const r = await t.get('/api/v1/guide?q=tacoma');
+            assert.strictEqual(r.status, 502, r.text);
+            t.upstreams.state.geocodeBody = null;
+            const saved = await db.many("SELECT key FROM fun_geo_cache WHERE key LIKE 'nominatim:%'");
+            assert.strictEqual(saved.length, 1, 'only portland is saved');
+        });
+
+        await check('a Nominatim answer saved before the checks with no point is not served: Nominatim is asked again', async () => {
+            await db.exec("UPDATE fun_geo_cache SET body = '[{\"display_name\": \"Portland\"}]'::jsonb WHERE key LIKE 'nominatim:%'");
+            const asked = t.upstreams.requestsFor('/search').length;
+            const r = await t.get('/api/v1/guide?q=portland&radius=2');
+            assert.strictEqual(r.status, 200, r.text);
+            assert.ok(r.json().results.length > 0);
+            assert.strictEqual(t.upstreams.requestsFor('/search').length, asked + 1);
         });
 
         await check('Nominatim answers 200 with something that is not a list: a 502, and nothing is saved over a later answer', async () => {

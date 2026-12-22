@@ -93,10 +93,11 @@ function queryFor({ kind = 'all', kids = false, rainy = false } = {}, lat, lon, 
 
 /** One Overpass element → one result, or null when it is not a usable place. */
 function toResult(el, origin, { kind = 'all', kids = false, rainy = false, cheap = false, accessible = false } = {}) {
+    if (!el || typeof el !== 'object' || !['node', 'way', 'relation'].includes(el.type) || !Number.isSafeInteger(el.id)) return null;
     const lat = el.lat != null ? Number(el.lat) : (el.center && Number(el.center.lat));
     const lon = el.lon != null ? Number(el.lon) : (el.center && Number(el.center.lon));
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-    const tags = el.tags || {};
+    const tags = el.tags && typeof el.tags === 'object' && !Array.isArray(el.tags) ? el.tags : {};
     const type = typeOf(tags);
     if (kind === 'food' && !['cafe', 'restaurant', 'pub', 'bar', 'ice_cream'].includes(type)) return null;
     const indoor = tags.indoor === 'yes' || INDOOR.has(type);
@@ -189,6 +190,7 @@ async function searchPlaces(upstream, { q = null, lat = null, lon = null, radius
         fetched_at: answer.fetched_at,
         cached: Boolean(answer.cached),
         stale: Boolean(answer.stale),
+        partial: Boolean(answer.partial),
         attribution: ATTRIBUTION,
         source: SOURCE,
     };

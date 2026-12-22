@@ -186,6 +186,7 @@ ${error ? `<p class="fu-note is-bad" role="alert">${esc(error)}</p>` : ''}
 ${result ? `<section class="fu-section" id="fu-guide-results" aria-labelledby="fu-guide-results-h">
 <div class="fu-head-row"><h2 id="fu-guide-results-h">${esc(result.location.display_name || result.location.name || 'Near you')}</h2><span class="fu-count">${result.results.length} ${result.results.length === 1 ? 'place' : 'places'}</span></div>
 ${result.stale ? `<p class="fu-note" role="status" id="fu-guide-stale">OpenStreetMap is not answering just now, so these places are the last answer we saved, from ${fetched(result.fetched_at)}. Some may have changed.</p>` : ''}
+${result.partial ? `<p class="fu-note" role="status" id="fu-guide-partial">OpenStreetMap is not answering just now, so these places come from OpenVibe's own copy, which does not keep every kind you asked for. Some places may be missing.</p>` : ''}
 ${miniMap(result.results)}
 ${result.results.length ? `<ol class="fu-places" id="fu-guide-places">${result.results.map(placeCard).join('')}</ol>` : empty('Nothing matched those filters in this radius. Try a wider radius or another kind.', '/guide', 'Change the filters')}
 ${result.events_configured ? `<section class="fu-events-sec" id="fu-guide-events" aria-labelledby="fu-guide-events-h"><h2 id="fu-guide-events-h">Events</h2>
