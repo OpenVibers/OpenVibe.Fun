@@ -3,7 +3,8 @@
  * A guide search that fails (OpenStreetMap down and no saved answer, a place that does not exist, a bad filter) has the
  * same status and the same "never keep this" Cache-Control in all four ways it is read: the HTML page, its Markdown twin
  * by name (/guide.md), by ?format=markdown and by Accept: text/markdown. Until this file the three twins said 200 and
- * public/private max-age=300, so a cache or a crawler kept an outage as the guide's answer.
+ * public/private max-age=300, so a cache or a crawler kept an outage as the guide's answer. The last saved places shown
+ * while OpenStreetMap is down are a 200, never kept either (the API too): the next ask reaches OpenStreetMap once it is back.
  */
 const assert = require('assert');
 const { boot, check, done } = require('./helpers/boot');
@@ -55,6 +56,27 @@ const { boot, check, done } = require('./helpers/boot');
             const r = await t.get('/guide.md?q=nowhere', { method: 'HEAD' });
             assert.strictEqual(r.status, 404);
             assert.strictEqual(r.text, '');
+        });
+
+        await check('OpenStreetMap down with an answer saved: the saved places, a 200 that is never kept, in all four and the API', async () => {
+            t.upstreams.state.overpassStatus = 200;
+            const qs = 'q=portland&radius=7';
+            const first = await t.get(`/api/v1/guide?${qs}`);
+            assert.strictEqual(first.status, 200, first.text);
+            assert.strictEqual(first.headers.get('cache-control'), 'public, max-age=300', 'a fresh answer may be kept');
+            await t.ctx.s.db.exec("UPDATE fun_geo_cache SET expires_at = now() - interval '1 minute' WHERE key LIKE 'overpass:%'");
+            t.upstreams.state.overpassStatus = 503;
+            const api = await t.get(`/api/v1/guide?${qs}`);
+            assert.strictEqual(api.status, 200, api.text);
+            assert.strictEqual(api.json().stale, true);
+            assert.strictEqual(api.headers.get('cache-control'), 'private, no-store', 'API');
+            for (const [what, path, headers] of ways(qs)) {
+                const r = await t.get(path, { headers });
+                assert.strictEqual(r.status, 200, `${what}: ${r.status} ${r.text.slice(0, 200)}`);
+                assert.strictEqual(r.headers.get('cache-control'), 'private, no-store', what);
+                assert.ok(r.text.includes('City Museum') && r.text.includes('the last answer we saved'), `${what}: ${r.text.slice(0, 300)}`);
+            }
+            t.upstreams.state.overpassStatus = 200;
         });
 
         await check('an answer is still a 200 that may be kept, in all four', async () => {

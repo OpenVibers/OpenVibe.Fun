@@ -10,9 +10,10 @@ const { renderPage } = require('./render/layout');
 const { homeJsonLd, DESCRIPTION } = require('./http/discovery');
 
 /**
- * A page whose answer is a failure: the HTML route sends it with that status and `private, no-store`, so its twin must
- * too. The shared layer's render() can only say "a page" (always a cacheable 200) or "none", so the renderer throws this
- * with the rendered page and app.js answers it (sendTwinProblem) the way the HTML route answers.
+ * A page that must never be kept: a failure, or an answer given during an outage (the guide's last saved places, or our
+ * own copy's part). The HTML route sends it with its status and `private, no-store`, so its twin must too. The shared
+ * layer's render() can only say "a page" (always a cacheable 200) or "none", so the renderer throws this with the
+ * rendered page and app.js answers it (sendTwinProblem) the way the HTML route answers.
  */
 class TwinProblem extends Error {
     constructor(status, page) { super(`twin answered ${status}`); this.status = status; this.page = page; }
@@ -64,8 +65,9 @@ function createAgentPages(ctx) {
             jsonLd: [seo.jsonLd.webPage({ name: 'The local guide', url: `${base()}/guide`, description: config.ticketmaster && config.ticketmaster.enabled ? 'Places from OpenStreetMap and local events from Ticketmaster.' : 'Places from OpenStreetMap, with a map link for each.', siteUrl: base() })],
             body: raw(views.guide({ values, result, error: problem, events: Boolean(config.ticketmaster && config.ticketmaster.enabled) })),
         });
-        // As /guide in HTML (server/http/pages.js): a search that failed is that error's status and never kept.
-        if (status !== 200) {
+        // As /guide in HTML (server/http/pages.js): a search that failed is that error's status and never kept, and an
+        // answer given during an outage (stale or partial) is a 200 that is never kept either.
+        if (status !== 200 || (result && (result.stale || result.partial))) {
             const search = query.toString();
             throw new TwinProblem(status, { ...out, canonical: `${base()}/guide${search ? `?${search}` : ''}` });
         }
@@ -147,8 +149,9 @@ function createAgentPages(ctx) {
 }
 
 /**
- * Express error handler for the agent router: a TwinProblem is sent as Markdown with the page's own status and the
- * HTML route's no-store policy, by name (/guide.md), by ?format=markdown and by Accept alike. Anything else goes on.
+ * Express error handler for the agent router: a TwinProblem is sent as Markdown with the page's own status (a 200 for an
+ * outage answer) and the HTML route's no-store policy, by name (/guide.md), by ?format=markdown and by Accept alike.
+ * Anything else goes on.
  */
 function sendTwinProblem(err, req, res, next) {
     if (!(err instanceof TwinProblem)) return next(err);

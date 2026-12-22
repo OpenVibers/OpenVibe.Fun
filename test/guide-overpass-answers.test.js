@@ -16,6 +16,7 @@ const assert = require('assert');
 const http = require('http');
 const { boot, check, done } = require('./helpers/boot');
 const { overpassProblem, overpassPartial, nominatimProblem, sha } = require('../server/guide/upstream');
+const { toResult } = require('../server/guide/places');
 
 const RUNTIME_ERROR = { version: 0.6, remark: 'runtime error: Query timed out in "query" at line 3 after 26 seconds.', elements: [] };
 const NOT_KEPT = 'not kept here: nwr["amenity"="planetarium"](around:3000,45.5,-122.6);';
@@ -66,6 +67,8 @@ const OWN_PLACE = { type: 'node', id: 77, lat: 45.518, lon: -122.679, tags: { na
             ['a node without a point', { elements: [{ type: 'node', id: 5, tags: { name: 'Nowhere', tourism: 'museum' } }] }],
             ['a record with a broken id, point or tags', { elements: [{ type: 'node', id: 'x', lat: 45.5, lon: -122.6 }, { type: 'way', id: 6, center: { lat: 'north' } }, { type: 'node', id: 7, lat: 45.5, lon: -122.6, tags: 'museum' }] }],
             ['ways and relations with nowhere on the map', { elements: [{ type: 'way', id: 8, tags: { name: 'A' } }, { type: 'relation', id: 9, tags: { name: 'B' } }] }],
+            ['a place whose name is a number (tags that are not text)', { elements: [{ type: 'node', id: 10, lat: 45.517, lon: -122.68, tags: { name: 5, tourism: 'museum' } }] }],
+            ['a place whose kind is an object (tags that are not text)', { elements: [{ type: 'node', id: 11, lat: 45.517, lon: -122.68, tags: { name: 'Odd', tourism: { museum: true } } }] }],
         ];
         for (const [i, [what, body]] of bad.entries()) {
             await check(`every server answers 200 with ${what}: the saved places are kept and served as stale`, async () => {
@@ -120,7 +123,7 @@ const OWN_PLACE = { type: 'node', id: 77, lat: 45.518, lon: -122.679, tags: { na
             t.upstreams.state.overpassBody = null;
         });
 
-        for (const [i, [what, body]] of [['a runtime error remark with an empty list', RUNTIME_ERROR], ['records that are not places', { elements: [{}] }], ['our own index\'s part answer', { remark: NOT_KEPT, elements: [] }]].entries()) {
+        for (const [i, [what, body]] of [['a runtime error remark with an empty list', RUNTIME_ERROR], ['records that are not places', { elements: [{}] }], ['our own index\'s part answer', { remark: NOT_KEPT, elements: [] }], ['a place whose name is a list', { elements: [{ type: 'node', id: 12, lat: 45.517, lon: -122.68, tags: { name: ['x'], tourism: 'museum' } }] }]].entries()) {
             await check(`an answer saved before the checks (${what}) is not served as fresh: the servers are asked and their places shown`, async () => {
                 const path = `/api/v1/guide?q=portland&radius=${2.25 + i}`;
                 t.upstreams.state.overpassBody = null;
@@ -147,6 +150,20 @@ const OWN_PLACE = { type: 'node', id: 77, lat: 45.518, lon: -122.679, tags: { na
             const r = await t.get(path);
             assert.strictEqual(r.status, 502, r.text);
             t.upstreams.state.overpassStatus = 200;
+        });
+
+        await check('our own index answers in full with a place whose tags are not text: the public server is asked and its places shown and saved', async () => {
+            own.body = { version: 0.6, elements: [{ ...OWN_PLACE, tags: { name: { en: 'Odd' }, tourism: 'gallery' } }] };
+            const before = own.asked;
+            const asked = open();
+            const r = await t.get('/api/v1/guide?q=portland&radius=3.6');
+            assert.strictEqual(r.status, 200, r.text);
+            const out = r.json();
+            assert.ok(out.results.some((x) => x.name === 'City Museum'), JSON.stringify(out.results.map((x) => x.name)));
+            assert.deepStrictEqual([out.partial, out.stale, own.asked - before, open() - asked], [false, false, 1, 1]);
+            const row = await db.maybe('SELECT body FROM fun_geo_cache WHERE key = $1', [`overpass:v1:${sha(out.query)}`]);
+            assert.ok(row && row.body.elements.every((el) => typeof el.tags.name === 'string'), 'the public answer is the one saved');
+            own.body = null;
         });
 
         await check('our own index answers part of the question with places: the public server is asked and its whole answer shown and saved', async () => {
@@ -181,9 +198,34 @@ const OWN_PLACE = { type: 'node', id: 77, lat: 45.518, lon: -122.679, tags: { na
             assert.strictEqual(r.status, 200, r.text);
             assert.deepStrictEqual([r.json().results.map((x) => x.name), r.json().partial, r.json().stale], [['Our Partial Gallery'], true, false]);
             assert.strictEqual((await overpassRows()).length, rows, 'the part answer is not saved');
+            assert.strictEqual(r.headers.get('cache-control'), 'private, no-store', 'an outage answer is never kept');
             const page = await t.get('/guide?q=portland&radius=5.75');
             assert.strictEqual(page.status, 200);
             assert.ok(page.text.includes('id="fu-guide-partial"'), 'the page says some places may be missing');
+            assert.strictEqual(page.headers.get('cache-control'), 'private, no-store', 'the page is never kept');
+            for (const [what, path, headers] of [['named twin', '/guide.md?q=portland&radius=5.75', {}], ['?format=markdown', '/guide?q=portland&radius=5.75&format=markdown', {}], ['Accept: text/markdown', '/guide?q=portland&radius=5.75', { accept: 'text/markdown' }]]) {
+                const twin = await t.get(path, { headers });
+                assert.strictEqual(twin.status, 200, `${what}: ${twin.status}`);
+                assert.strictEqual(twin.headers.get('cache-control'), 'private, no-store', what);
+                assert.ok(twin.text.includes('Our Partial Gallery') && twin.text.includes('Some places may be missing'), `${what}: ${twin.text.slice(0, 300)}`);
+            }
+            t.upstreams.state.overpassStatus = 200;
+            own.body = null;
+        });
+
+        await check('a part answer whose places the filters all take away, no public server answering: a 502 everywhere, not a kept "nothing here"', async () => {
+            own.body = { version: 0.6, remark: NOT_KEPT, elements: [OWN_PLACE] };
+            t.upstreams.state.overpassStatus = 503;
+            const qs = 'q=portland&radius=8.75&accessible=1';
+            const r = await t.get(`/api/v1/guide?${qs}`);
+            assert.strictEqual(r.status, 502, r.text);
+            assert.strictEqual(r.json().code, 'fun.guide.upstream');
+            for (const [what, path, headers] of [['HTML', `/guide?${qs}`, {}], ['named twin', `/guide.md?${qs}`, {}], ['Accept: text/markdown', `/guide?${qs}`, { accept: 'text/markdown' }]]) {
+                const page = await t.get(path, { headers });
+                assert.strictEqual(page.status, 502, `${what}: ${page.status}`);
+                assert.strictEqual(page.headers.get('cache-control'), 'private, no-store', what);
+                assert.ok(!page.text.includes('Nothing matched those filters'), `${what}: not drawn as an empty answer`);
+            }
             t.upstreams.state.overpassStatus = 200;
             own.body = null;
         });
@@ -225,6 +267,14 @@ const OWN_PLACE = { type: 'node', id: 77, lat: 45.518, lon: -122.679, tags: { na
             assert.strictEqual(nominatimProblem([{ lat: '45.5', lon: '-122.6' }]), null);
             assert.ok(nominatimProblem([{ display_name: 'Portland' }]));
             assert.ok(nominatimProblem([{ lat: '', lon: '-122.6' }]));
+            assert.ok(nominatimProblem([{ lat: '45.5', lon: '-122.6', display_name: { en: 'Portland' } }]), 'a name that is not text');
+            assert.ok(overpassProblem({ elements: [{ type: 'node', id: 1, lat: 45.5, lon: -122.6, tags: { name: 7 } }] }), 'a tag that is not text');
+            const origin = { lat: 45.5, lon: -122.6 };
+            const way = toResult({ type: 'way', id: 3, lat: 1000, lon: 1000, center: { lat: 45.51, lon: -122.61 }, tags: { name: 'W', leisure: 'park' } }, origin);
+            assert.deepStrictEqual([way.lat, way.lon], [45.51, -122.61], 'a way is where its center is');
+            assert.strictEqual(toResult({ type: 'node', id: 4, lat: null, lon: null }, origin), null, 'a node without a point is no place');
+            assert.strictEqual(toResult({ type: 'node', id: 5, lat: 95, lon: 10 }, origin), null, 'a point off the globe is no place');
+            assert.strictEqual(toResult({ type: 'node', id: 6, lat: 45.5, lon: -122.6, tags: { name: 9, tourism: 'museum' } }, origin).name, 'Museum', 'a tag that is not text is not read');
         });
 
         await check('Nominatim answers 200 with matches that have no point: a 502, and nothing is saved', async () => {
@@ -243,6 +293,15 @@ const OWN_PLACE = { type: 'node', id: 77, lat: 45.518, lon: -122.679, tags: { na
             assert.strictEqual(r.status, 200, r.text);
             assert.ok(r.json().results.length > 0);
             assert.strictEqual(t.upstreams.requestsFor('/search').length, asked + 1);
+        });
+
+        await check('Nominatim answers 200 with a match whose name is not text: a 502, and nothing is saved', async () => {
+            t.upstreams.state.geocodeBody = [{ lat: '44.05', lon: '-123.09', display_name: { en: 'Eugene, Oregon' } }];
+            const r = await t.get('/api/v1/guide?q=eugene');
+            assert.strictEqual(r.status, 502, r.text);
+            t.upstreams.state.geocodeBody = null;
+            const saved = await db.many("SELECT key FROM fun_geo_cache WHERE key LIKE 'nominatim:%'");
+            assert.strictEqual(saved.length, 1, 'only portland is saved');
         });
 
         await check('Nominatim answers 200 with something that is not a list: a 502, and nothing is saved over a later answer', async () => {

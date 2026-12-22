@@ -101,7 +101,8 @@ function createPageRoutes(ctx) {
             }
         }
         return page(req, res, {
-            index: true, cache: result ? PUBLIC_CACHE : null, agentLayer: true,
+            // A failed search, and an answer given during an outage (stale or partial), is never kept (null: private, no-store).
+            index: true, cache: result && !result.stale && !result.partial ? PUBLIC_CACHE : null, agentLayer: true,
             title: 'The local guide',
             description: config.ticketmaster && config.ticketmaster.enabled ? 'What\'s fun near me? Places from OpenStreetMap and events from Ticketmaster, with a map, times and links.' : 'What\'s fun near me? Places from OpenStreetMap, with a map and a link for every one.',
             jsonLd: [seo.jsonLd.webPage({ name: 'The local guide', url: `${base()}/guide`, description: config.ticketmaster && config.ticketmaster.enabled ? 'Places from OpenStreetMap and local events from Ticketmaster.' : 'Places from OpenStreetMap, with a map link for each.', siteUrl: base() })],

@@ -51,12 +51,15 @@ const placeOf = (el) => (el.type === 'node' ? el : isObject(el.center) ? el.cent
 /**
  * Why one Overpass element is not a place record, or null. A node has its own lat/lon; a way or relation printed with
  * `out center` has a center, and may only lack one when Overpass could not work it out (it is then skipped, not broken).
+ * OpenStreetMap tags are text: a tag whose value is a number, a list or an object (a name, a kind, the hours) is a broken
+ * record, never a place drawn as "[object Object]" or one that stops the page being drawn.
  */
 function elementProblem(el) {
     if (!isObject(el)) return 'not a record';
     if (!OSM_TYPES.has(el.type)) return 'no OpenStreetMap type';
     if (!Number.isSafeInteger(el.id) || el.id <= 0) return 'no OpenStreetMap id';
     if (el.tags !== undefined && !isObject(el.tags)) return 'tags that are not tags';
+    if (el.tags !== undefined && Object.values(el.tags).some((v) => typeof v !== 'string')) return 'tags that are not text';
     if (el.type === 'node' || el.center !== undefined) {
         const at = placeOf(el);
         if (!at || !isLat(at.lat) || !isLon(at.lon)) return 'no place on the map';
@@ -89,11 +92,15 @@ const overpassPartial = (body) => isObject(body) && typeof body.remark === 'stri
 /** Why a saved Overpass answer cannot be served (fresh or stale): what overpassProblem refuses, or a part answer an older build saved. */
 const overpassStoredProblem = (body) => overpassProblem(body) || (overpassPartial(body) ? 'only part of an answer' : null);
 
-/** Why a Nominatim search answer cannot be used, or null: always a list, empty when nothing matched, each match with its point. */
+/**
+ * Why a Nominatim search answer cannot be used, or null: always a list, empty when nothing matched, each match with its
+ * point, and its name (display_name, shown as the page's heading and used for the events search) text when it has one.
+ */
 function nominatimProblem(body) {
     if (!Array.isArray(body)) return 'something that is not a list of places';
     const point = (v) => (typeof v === 'string' && v.trim() !== '') || typeof v === 'number' ? Number(v) : NaN;
     if (body.some((row) => !isObject(row) || !isLat(point(row.lat)) || !isLon(point(row.lon)))) return 'a list of places with broken entries';
+    if (body.some((row) => row.display_name != null && typeof row.display_name !== 'string')) return 'a list of places with broken names';
     return null;
 }
 const keyOf = (q) => String(q || '').trim().toLowerCase().replace(/\s+/g, ' ');
