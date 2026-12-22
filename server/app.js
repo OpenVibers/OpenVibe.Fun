@@ -20,6 +20,8 @@ const cookieParser = require('cookie-parser');
 const rateLimit = require('express-rate-limit');
 const contracts = require('openvibe-contracts');
 const cache = require('openvibe-shared/cache-policy');
+const { FEED_PATH } = require('openvibe-shared/feed-source');
+const { createFunFeedHandler, createFunFeedAckHandler, FEED_ACK_PATH, ORIGIN: FUN_ORIGIN } = require('./feed-source');
 
 const configLib = require('./config');
 const { openStore } = require('./db');
@@ -138,6 +140,15 @@ async function createApp(opts = {}) {
     release.mount(app, { registry: metrics.registry });
     const readiness = createServiceReadiness({ s, config, release: release.release, valkey, sso});
     app.get('/api/ready', readiness.handler);
+
+    // ── Public feed source (openvibe-shared/feed-source; plan 10c) ──
+    // Network's site-feeds polls GET /api/v1/feed/public with no sign-in; mounted before SSO and the API rate limit,
+    // and the handler answers its own CORS, Cache-Control, ETag/304 and 503 feed.unavailable.
+    app.get(FEED_PATH, createFunFeedHandler({
+        db: s.db, origin: FUN_ORIGIN, log, now: s.now,
+    }));
+    // An ack-capable consumer acknowledges a delivered 200 response here so its new publications become receipts.
+    app.post(FEED_ACK_PATH, createFunFeedAckHandler({ db: s.db, log }));
 
     // ── Who is asking (verified offline; refreshed when expired) ──
     app.use(sso.middleware());
