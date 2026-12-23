@@ -164,7 +164,9 @@ function planItem(row, base) {
     if (!at) return null;
     const starts = isoAt(row.starts_at);
     if (!starts) return null;
-    const text = joinText(row.summary, [row.city, row.status, `Starts ${starts}`]);
+    // People read this line on the feed card: "Starts 2026-12-24 19:00 UTC" (as Fun's plan page and Today's cards
+    // say it), never the raw "2026-12-24T19:00:00.000Z" machine timestamp.
+    const text = joinText(row.summary, [row.city, row.status, `Starts ${starts.slice(0, 10)} ${starts.slice(11, 16)} UTC`]);
     const item = {
         id, type: 'plan', kind: 'event', title,
         url: `${base}/plans/${encodeURIComponent(row.slug)}`, at,

@@ -156,10 +156,12 @@ const { createFunFeed, ORIGIN } = require('../server/feed-source');
             assert.strictEqual(hostile.title, 'Glow chalk');
             assert.strictEqual(hostile.text, 'Bring chalk & meet by the river. · Seattle · silly · live');
             assert.ok(items[1].text.includes('Pick a park and bring snacks.') && items[1].text.includes('Seattle') && items[1].text.includes('decided'));
-            assert.ok(items[1].text.includes(`Starts ${future}`), 'the plan text names starts_at');
+            const startsLabel = `Starts ${future.slice(0, 10)} ${future.slice(11, 16)} UTC`;
+            assert.ok(items[1].text.includes(startsLabel), 'the plan text names starts_at in words people read');
+            for (const it of items) assert.doesNotMatch(it.text, /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/, 'no raw ISO timestamp on a feed card');
             assert.ok(items[2].text.includes('Join the afternoon mural painting.') && items[2].text.includes('Portland') && items[2].text.includes('brainy') && items[2].text.includes('completed'));
             assert.ok(items[3].text.includes('Meet at the market and paint a wall.') && items[3].text.includes('Portland') && items[3].text.includes('voting'));
-            assert.ok(items[3].text.includes(`Starts ${future}`));
+            assert.ok(items[3].text.includes(startsLabel));
             assert.ok(items[4].text.includes('Walk to the bridge and watch the sunrise.') && items[4].text.includes('Portland') && items[4].text.includes('outside') && items[4].text.includes('accepted'));
 
             // Every card's URL is a real public Fun page, not a dead link.
