@@ -227,10 +227,20 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return rows.map(wireBoard);
     }
 
-    async function boardPage(id) {
+    /**
+     * A board and the quests on it this reader may open. The board is a share link, so its list holds to the same rule
+     * as each quest's page: its streamer and staff see every suggestion; anyone else never sees the title or slug of an
+     * Only me quest (a passed-over suggestion, a staff takedown) or of Specific people they are not one of.
+     */
+    async function boardPage(id, { subject = null, staff = false } = {}) {
         const board = await boardById(id);
         if (!board) return null;
-        const rows = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
+        const all = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
+        const owner = Boolean(subject && board.streamer_subject === subject);
+        const rows = [];
+        for (const r of all) {
+            if (await readerMaySee('quest', r.slug, r.visibility, { subject, staff, owner })) rows.push(r);
+        }
         const counts = await voteCounts(rows.map((r) => r.id));
         return {
             board: wireBoard(board),
