@@ -140,7 +140,7 @@ function createAgentPages(ctx) {
             return page(p, {
                 index: true, title: out.plan.title, description: (out.plan.summary || 'A group plan on OpenVibe.Fun').slice(0, 160),
                 jsonLd: [seo.jsonLd.webPage({ name: out.plan.title, url: `${base()}/plans/${out.plan.slug}`, description: (out.plan.summary || 'A group plan on OpenVibe.Fun').slice(0, 160), siteUrl: base() })],
-                body: raw(views.plan({ p: out.plan, options: out.options, winner: out.winner, signedIn: false, mine: false, staff: false, flash: null, problem: null, myOptionId: out.plan.my_option_id || null, totalVotes: out.plan.total_votes })),
+                body: raw(views.plan({ p: out.plan, options: out.options, winner: out.winner, today: out.today, signedIn: false, mine: false, staff: false, flash: null, problem: null, myOptionId: out.plan.my_option_id || null, totalVotes: out.plan.total_votes })),
             });
         }
         return null;

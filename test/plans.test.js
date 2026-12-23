@@ -199,6 +199,37 @@ const { boot, check, done } = require('./helpers/boot');
             const moved = await decided('public');
             await t.ctx.s.db.exec("UPDATE shares SET audience = 'link' WHERE service = 'fun' AND kind = 'plan' AND resource_id = $1", [moved.slug]);
             await refusedBoth(moved, 'fun.plan_not_public', 'column public, audience link');
+            // ...and its own page, read by the owner and by a reader with the link, offers no Today button either
+            for (const who of [kim, ada]) {
+                const movedPage = await t.get(`/plans/${moved.slug}`, { as: who });
+                assert.strictEqual(movedPage.status, 200);
+                assert.ok(!movedPage.text.includes(`action="/plans/${moved.slug}/today"`), 'the page follows the share row, not the stale column');
+                assert.ok(!movedPage.text.includes('Today publishes it'), 'and does not say it is published');
+                assert.match(movedPage.text, /id="fu-plan-today-note">This plan is not public, so it does not go on OpenVibe\.Today/);
+            }
+            // A share lookup that fails is not "no row": the stale public column must not publish it, from either POST
+            const realAudienceOf = t.ctx.sharing.audienceOf;
+            t.ctx.sharing.audienceOf = async () => { throw new Error('shares lookup failed'); };
+            try {
+                for (const p of [moved, pub]) {
+                    const before = calls();
+                    const a = await api(p);
+                    assert.strictEqual(a.status, 503, `failed lookup api: ${a.text}`);
+                    assert.strictEqual(a.json().code, 'fun.plan_audience_unavailable');
+                    const w = await page(p);
+                    assert.strictEqual(w.status, 503, `failed lookup page: ${w.status}`);
+                    assert.ok(!w.text.includes(`action="/plans/${p.slug}/today"`), 'the refusal page offers no Today button');
+                    assert.strictEqual(calls(), before, 'a failed lookup sends nothing to Today');
+                }
+                // and a stranger cannot read it on the column's word while the lookup fails
+                assert.strictEqual((await t.get(`/plans/${moved.slug}`, { as: ada })).status, 404);
+                const ownPage = await t.get(`/plans/${moved.slug}`, { as: kim });
+                assert.strictEqual(ownPage.status, 200);
+                assert.ok(!ownPage.text.includes(`action="/plans/${moved.slug}/today"`));
+                assert.match(ownPage.text, /id="fu-plan-today-note">Who can see this plan could not be checked/);
+            } finally {
+                t.ctx.sharing.audienceOf = realAudienceOf;
+            }
             const linkPage = await t.get(`/plans/${link.slug}`, { as: ada });
             assert.strictEqual(linkPage.status, 200);
             assert.ok(!linkPage.text.includes(`action="/plans/${link.slug}/today"`), 'a plan that is not public offers no Today button');

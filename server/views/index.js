@@ -355,7 +355,7 @@ ${list.length ? `<ol class="fu-plans" id="fu-public-plans">${list.map((p) => pla
 </div>`;
 }
 
-function plan({ p, options = [], winner = null, signedIn = false, mine = false, staff = false, flash = null, problem = null, myOptionId = null, totalVotes = 0, now = Date.now(), base = '' } = {}) {
+function plan({ p, options = [], winner = null, today = 'not_public', signedIn = false, mine = false, staff = false, flash = null, problem = null, myOptionId = null, totalVotes = 0, now = Date.now(), base = '' } = {}) {
     const owner = mine || staff;
     // "Remind me" for the moment the plan starts (plan L48 R3), beside the page's own actions; only when the start
     // is still ahead.
@@ -381,10 +381,11 @@ ${p.chat_username && p.status === 'voting' ? `<p class="fu-fine">Chat: <code>!pl
 </section>
 <section class="fu-section" id="fu-plan-actions" aria-labelledby="fu-plan-actions-h"><h2 id="fu-plan-actions-h">Decide and go</h2>
 ${owner && p.status === 'voting' ? `<form method="post" action="/plans/${esc(p.slug)}/decide" class="fu-inline"><button class="fu-btn" type="submit">Decide the winner</button></form>` : ''}
-${p.status === 'decided' && p.visibility === 'public' && signedIn ? `<form method="post" action="/plans/${esc(p.slug)}/today" class="fu-inline"><button class="fu-btn" type="submit" aria-describedby="fu-plan-today-note">Add the winner to my Today</button></form>` : ''}
-${p.status === 'decided' && p.visibility === 'public' && !signedIn ? `<p class="fu-muted"><a href="/auth/login?next=${encodeURIComponent(`/plans/${p.slug}`)}">Sign in</a> to add the winner to your Today.</p>` : ''}
-${p.status === 'decided' && p.visibility === 'public' ? '<p class="fu-fine" id="fu-plan-today-note">Today publishes it: a public event on your OpenVibe.Today calendar with the plan\'s title, the winner, the time and a link to this page, for anyone to see.</p>' : ''}
-${p.status === 'decided' && p.visibility !== 'public' ? `<p class="fu-fine" id="fu-plan-today-note">This plan is not public, so it does not go on OpenVibe.Today, where events are seen by others.${remind ? ' Remind me sets a reminder only you get.' : ''}</p>` : ''}
+${p.status === 'decided' && today === 'public' && signedIn ? `<form method="post" action="/plans/${esc(p.slug)}/today" class="fu-inline"><button class="fu-btn" type="submit" aria-describedby="fu-plan-today-note">Add the winner to my Today</button></form>` : ''}
+${p.status === 'decided' && today === 'public' && !signedIn ? `<p class="fu-muted"><a href="/auth/login?next=${encodeURIComponent(`/plans/${p.slug}`)}">Sign in</a> to add the winner to your Today.</p>` : ''}
+${p.status === 'decided' && today === 'public' ? '<p class="fu-fine" id="fu-plan-today-note">Today publishes it: a public event on your OpenVibe.Today calendar with the plan\'s title, the winner, the time and a link to this page, for anyone to see.</p>' : ''}
+${p.status === 'decided' && today === 'unknown' ? '<p class="fu-fine" id="fu-plan-today-note">Who can see this plan could not be checked just now, so OpenVibe.Today is not offered. Reload the page in a moment.</p>' : ''}
+${p.status === 'decided' && today === 'not_public' ? `<p class="fu-fine" id="fu-plan-today-note">This plan is not public, so it does not go on OpenVibe.Today, where events are seen by others.${remind ? ' Remind me sets a reminder only you get.' : ''}</p>` : ''}
 ${owner ? `<form method="post" action="/plans/${esc(p.slug)}/options" class="fu-form fu-card fu-add-option"><h3>Add an option</h3><label class="fu-field"><span>Title</span><input name="title" type="text" maxlength="120" required></label><label class="fu-field"><span>Place (optional)</span><input name="place_name" type="text" maxlength="200"></label><label class="fu-check"><input type="checkbox" name="accessible" value="1"> Accessible</label><button class="fu-btn fu-btn-quiet" type="submit">Add it</button></form>` : ''}
 ${owner && p.status === 'voting' ? `<p class="fu-fine">Add options before you decide. The vote is one per person or public chat username.</p>` : ''}
 </section>

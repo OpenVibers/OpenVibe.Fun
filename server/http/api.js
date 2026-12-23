@@ -36,6 +36,7 @@ const ideas = require('../quests/ideas');
 const { planEvent } = require('../today');
 const { duringOutage } = require('../guide/places');
 
+const AUDIENCE_UNKNOWN = 'Who can see this plan could not be checked just now, so nothing was sent to OpenVibe.Today. Try again in a moment.';
 const NOT_PUBLIC = 'Only a public plan can go on OpenVibe.Today: a Today event is seen by others. Use Remind me for a reminder only you get.';
 
 function createApi(ctx) {
@@ -317,6 +318,7 @@ function createApi(ctx) {
         const out = await store.planForToday(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
         if (!out) return problem(res, 404, 'fun.plan_not_found', 'No such plan.');
         if (out.error === 'not_decided') return problem(res, 409, 'fun.plan_not_decided', 'Decide the plan before adding it to Today.');
+        if (out.error === 'audience_unknown') return problem(res, 503, 'fun.plan_audience_unavailable', AUDIENCE_UNKNOWN);
         if (out.error === 'not_public') return problem(res, 409, 'fun.plan_not_public', NOT_PUBLIC);
         if (!out.winner) return problem(res, 409, 'fun.plan_no_winner', 'This plan has no chosen option.');
         const plan = out.plan;

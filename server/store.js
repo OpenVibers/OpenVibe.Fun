@@ -138,10 +138,22 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     /**
      * The audience a quest or plan really has (design 2026-11-06, step 6): its share row, or — for a row made before
      * the move — its old column, 1:1. The column is kept written on every change, so gathered queries still filter on it.
+     * Only a lookup that answers "no row" falls back to the column: a lookup that fails is null (unknown), never the
+     * column's word, because a stale `public` column would then read, and publish, a plan whose share says link (12-22).
      */
     async function audienceOf(kind, slug, column) {
-        const moved = sharing ? await sharing.audienceOf(kind, slug).catch(() => null) : null;
-        return moved || ({ public: 'public', unlisted: 'link', hidden: 'private' })[column] || 'private';
+        if (sharing) {
+            let moved;
+            try { moved = await sharing.audienceOf(kind, slug); } catch { return null; }
+            if (moved) return moved;
+        }
+        return ({ public: 'public', unlisted: 'link', hidden: 'private' })[column] || 'private';
+    }
+    /** The one publication decision for Today, for the POSTs and the page alike: 'public', 'not_public' or 'unknown'. */
+    async function todayDecision(plan) {
+        const audience = await audienceOf('plan', plan.slug, plan.visibility);
+        if (audience === null) return { today: 'unknown', audience };
+        return { today: todayVisibility(plan, audience) ? 'public' : 'not_public', audience };
     }
 
     /** Whether this viewer may read it: the owner and staff always, Everyone/link anyone, Specific people only members. */
@@ -654,6 +666,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             options,
             winner: plan.winner_option_id ? options.find((o) => o.id === plan.winner_option_id) || null : null,
             isOwner,
+            today: (await todayDecision(plan)).today,
         };
     }
 
@@ -686,9 +699,11 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         const plan = await planForReader(slug, { subject, staff });
         if (!plan) return null;
         if (plan.status !== 'decided' || !plan.winner_option_id) return { plan: wirePlan(plan), error: 'not_decided' };
-        // Reading a plan is not publishing it: a Today event is seen by others, so only a plan for Everyone goes there
-        const audience = await audienceOf('plan', plan.slug, plan.visibility);
-        if (!todayVisibility(plan, audience)) return { plan: wirePlan(plan), error: 'not_public' };
+        // Reading a plan is not publishing it: a Today event is seen by others, so only a plan for Everyone goes there,
+        // and a share lookup that failed publishes nothing
+        const { today, audience } = await todayDecision(plan);
+        if (today === 'unknown') return { plan: wirePlan(plan), error: 'audience_unknown' };
+        if (today !== 'public') return { plan: wirePlan(plan), error: 'not_public' };
         const options = (await db.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [plan.id])).map((o) => wireOption(o));
         return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null, audience };
     }

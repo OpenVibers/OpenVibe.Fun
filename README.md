@@ -112,7 +112,7 @@ Validation refusals are `400 { code: "fun.invalid" }` (or `fun.quest.invalid`, `
 `fun.streamer_required`, `fun.streamer_username`, `fun.cross_site`, `fun.not_found`, `fun.quest_not_found`,
 `fun.plan_not_found`, `fun.board_not_found`, `fun.board_closed`, `fun.board_full`, `fun.quest_closed`,
 `fun.quest_state`, `fun.quest_quorum`, `fun.plan_owner`, `fun.plan_closed`, `fun.plan_tie`,
-`fun.plan_no_votes`, `fun.plan_not_decided`, `fun.plan_not_public`, `fun.rate_limited`, `fun.guide.invalid`, `fun.guide.not_found`,
+`fun.plan_no_votes`, `fun.plan_not_decided`, `fun.plan_not_public`, `fun.plan_audience_unavailable`, `fun.rate_limited`, `fun.guide.invalid`, `fun.guide.not_found`,
 `fun.guide.upstream`, `fun.channel_not_found`, `fun.live.unavailable`, `fun.today.*`.
 
 ## IRL quests and safety
@@ -171,7 +171,9 @@ Today: `POST /plans/:slug/today` calls Today's public `POST /api/v1/events` with
 `Idempotency-Key: fun-plan-<plan id>`. Fun never fans out to other people's calendars; each person adds it to
 their own Today. A hidden plan is 404 to the public. Today has no "only me" event (`public` or `followers`), so
 only a plan for Everyone goes there, as `public`; a plan for anyone with the link, specific people or only its owner is
-`409 fun.plan_not_public` before Today is called, and its page says so instead of offering the button.
+`409 fun.plan_not_public` before Today is called, and its page says so instead of offering the button. The page and
+both POSTs take this from the plan's share row; only a lookup that finds no row falls back to the old column, and a
+lookup that fails sends nothing (`503 fun.plan_audience_unavailable`).
 
 ## Pages
 
