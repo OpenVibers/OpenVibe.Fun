@@ -774,7 +774,24 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await db.many("SELECT slug, title, summary, status, city, starts_at FROM fun_plans WHERE visibility = 'public' AND status IN ('voting','decided') ORDER BY starts_at ASC LIMIT $1", [limit]);
     }
 
+    /**
+     * A share change moved a quest or plan into or out of Everyone (server/sharing.js, same transaction): its Search
+     * document follows, at a new revision, so a narrowed one is tombstoned and a widened one is indexed.
+     */
+    async function syncPublication(kind, slug, t) {
+        if (kind === 'plan') {
+            const row = await t.maybe('UPDATE fun_plans SET revision = revision + 1 WHERE slug = $1 RETURNING *', [String(slug)]);
+            if (!row) return;
+            const options = (await t.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [row.id])).map((o) => wireOption(o));
+            await search.sync(t, 'plan', wirePlan(row, { options }), options);
+        } else if (kind === 'quest') {
+            const row = await t.maybe('UPDATE fun_quests SET revision = revision + 1 WHERE slug = $1 RETURNING *', [String(slug)]);
+            if (row) await search.sync(t, 'quest', wireQuest(row));
+        }
+    }
+
     return {
+        syncPublication,
         wireBoard, wireQuest, wirePlan, wireOption, wireReport, wireReward,
         byQuestSlug, byQuestId, boardById, planBySlug, planForReader, planById, uniqueSlug,
         createBoard, boardForSubject, boardPage, openBoardsForChat, createSuggestion, questsForSubject,

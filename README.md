@@ -206,7 +206,8 @@ Each public quest is one `search.index-document@1` (owner `fun`, type `quest`, p
 type `plan` (`/plans/<slug>`). The document carries the public title/brief/body, facets (`status`, `category`,
 `city`, `accessible`, `streamer`, `source`), human authorship and a Live channel provenance reference for a quest.
 Publishing, accepting, moving or deciding writes/updates the document in the same transaction; hiding or
-cancelling writes a tombstone. Rows live in `fun_outbox`; the relay is deliberately not in v1 and needs the
+cancelling writes a tombstone, and so does a Share sheet change that takes it off Everyone (one back to Everyone
+indexes it again). Rows live in `fun_outbox`; the relay is deliberately not in v1 and needs the
 `search.document.write` grant.
 
 ## The first proof (covered by the tests)
