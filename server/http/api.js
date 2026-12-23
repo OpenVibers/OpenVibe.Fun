@@ -234,8 +234,9 @@ function createApi(ctx) {
     });
 
     r.post('/quests/:slug/report', requirePerson, async (req, res) => {
-        const quest = await store.byQuestSlug(String(req.params.slug || ''));
-        if (!quest) return problem(res, 404, 'fun.quest_not_found', 'No such quest.');
+        const found = await store.questForReader(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
+        if (!found) return problem(res, 404, 'fun.quest_not_found', 'No such quest.');
+        const { quest } = found;
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await store.createReport({ targetKind: 'quest', targetId: quest.id, subject: req.principal.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
         if (!out.ok) return refuse(res, out);

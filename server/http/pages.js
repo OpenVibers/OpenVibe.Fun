@@ -248,8 +248,9 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/q/:slug/report', guard, async (req, res) => {
-        const quest = await store.byQuestSlug(String(req.params.slug || ''));
-        if (!quest) return notFound(req, res);
+        const found = await store.questForReader(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
+        if (!found) return notFound(req, res);
+        const { quest } = found;
         const b = req.body || {};
         const out = await store.createReport({ targetKind: 'quest', targetId: quest.id, subject: req.viewer.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
         if (!out.ok) return renderQuest(req, res, { problem: out.message, status: out.status || 400 });
