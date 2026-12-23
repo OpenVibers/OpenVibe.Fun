@@ -7,8 +7,10 @@
  * Defaults: Live channel @ada is live; two public chat lines; a Portland geocode; four OSM elements (museum, park,
  * café, playground); one Ticketmaster event; Today records an event and answers 201.
  *
- * A test changes state.channels / state.messages / state.elements / state.ticketmaster and reads state.requests
- * (headers included) to check the User-Agent, caching and the one Today write.
+ * A test changes state.channels / state.messages / state.elements / state.ticketmaster / state.overpassStatus and reads state.requests
+ * (headers included) to check the User-Agent, caching and the one Today write. state.overpassBody, when set, is what Overpass
+ * answers with a 200 in place of the elements (a "runtime error" remark, something that is not a list); state.geocodeBody the
+ * same for Nominatim's search, and state.geocodeStatus (when not 200) what Nominatim's search answers in place of a list.
  */
 const http = require('http');
 
@@ -81,6 +83,10 @@ async function startUpstreams() {
         ticketmaster: JSON.parse(JSON.stringify(DEFAULT_TICKETMASTER)),
         todayEvents: [],
         todayStatus: 201,
+        overpassStatus: 200,
+        overpassBody: null,
+        geocodeBody: null,
+        geocodeStatus: 200,
         requests: [],
     };
 
@@ -124,12 +130,16 @@ async function startUpstreams() {
 
         if (p === '/search') {
             const q = String(url.searchParams.get('q') || '').toLowerCase();
+            if (state.geocodeStatus !== 200) return json(state.geocodeStatus, { error: 'nominatim is down' });
+            if (state.geocodeBody != null) return json(200, state.geocodeBody);
             if (q === 'nowhere') return json(200, []);
             const hit = state.geocode[q] || state.geocode[q.split(',')[0]] || null;
             return json(200, hit ? [hit] : []);
         }
 
         if (p === '/interpreter' || p === '/api/interpreter') {
+            if (state.overpassStatus !== 200) return json(state.overpassStatus, { error: 'overpass is down' });
+            if (state.overpassBody != null) return json(200, state.overpassBody);
             return json(200, { elements: state.elements, version: 0.6 });
         }
 

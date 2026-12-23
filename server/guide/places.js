@@ -91,12 +91,22 @@ function queryFor({ kind = 'all', kids = false, rainy = false } = {}, lat, lon, 
     return `[out:json][timeout:25];(\n${[...clauses].join('\n')}\n);out center tags;`;
 }
 
-/** One Overpass element → one result, or null when it is not a usable place. */
+const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const coordinate = (v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN);
+
+/**
+ * One Overpass element → one result, or null when it is not a usable place. A node is where its lat/lon say, a way or
+ * relation where its center says (never a stray lat/lon beside it), and only a point on the globe is one. Only text tags
+ * are read: upstream.js refuses an answer with any other, and one saved before that check never reaches a page as one.
+ */
 function toResult(el, origin, { kind = 'all', kids = false, rainy = false, cheap = false, accessible = false } = {}) {
-    const lat = el.lat != null ? Number(el.lat) : (el.center && Number(el.center.lat));
-    const lon = el.lon != null ? Number(el.lon) : (el.center && Number(el.center.lon));
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-    const tags = el.tags || {};
+    if (!isRecord(el) || !['node', 'way', 'relation'].includes(el.type) || !Number.isSafeInteger(el.id)) return null;
+    const at = el.type === 'node' ? el : isRecord(el.center) ? el.center : null;
+    if (!at) return null;
+    const lat = coordinate(at.lat);
+    const lon = coordinate(at.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    const tags = isRecord(el.tags) ? Object.fromEntries(Object.entries(el.tags).filter(([, v]) => typeof v === 'string')) : {};
     const type = typeOf(tags);
     if (kind === 'food' && !['cafe', 'restaurant', 'pub', 'bar', 'ice_cream'].includes(type)) return null;
     const indoor = tags.indoor === 'yes' || INDOOR.has(type);
@@ -152,7 +162,9 @@ function radiusMetres(radiusKm, config) {
 /**
  * The place search behind GET /api/v1/guide and /guide. A name is geocoded once through Nominatim; the area query
  * is cached through Overpass. Throws GuideError (fun.guide.invalid on bad input, fun.guide.not_found on an unknown
- * place, fun.guide.upstream when OSM cannot be reached).
+ * place, fun.guide.upstream when OSM cannot be reached, or only part of it answers and nothing in that part matches).
+ * An answer with `stale` or `partial` (the places) or `location_stale` (where the name is, the last saved Nominatim answer)
+ * set was given during an outage: every caller labels it and sends it as never kept (no-store); see duringOutage.
  */
 async function searchPlaces(upstream, { q = null, lat = null, lon = null, radiusKm = null, kind = 'all', kids = false, rainy = false, cheap = false, accessible = false, limit = null } = {}, config) {
     const k = String(kind || 'all');
@@ -165,10 +177,16 @@ async function searchPlaces(upstream, { q = null, lat = null, lon = null, radius
     } else if (q && String(q).trim()) {
         const g = await upstream.geocode(q, { limit: 1 });
         const hit = Array.isArray(g.body) ? g.body[0] : null;
+        // An expired "no such place" read back because Nominatim cannot be reached now was never checked again: it is an
+        // outage to retry (502, never kept), not a 404. Only a fresh no-match says the place does not exist.
+        if (!hit && g.stale) {
+            throw new GuideError('fun.guide.upstream', `OpenStreetMap Nominatim is not answering just now, so we cannot check where “${String(q).slice(0, 80)}” is. Try again in a few minutes.`);
+        }
         if (!hit) throw new GuideError('fun.guide.not_found', `no place called “${String(q).slice(0, 80)}”; try a town and region, or a postcode`, { status: 404 });
         const la = Number(hit.lat); const lo = Number(hit.lon);
         if (!Number.isFinite(la) || !Number.isFinite(lo)) throw new GuideError('fun.guide.upstream', 'OpenStreetMap gave no coordinates for that place');
-        place = { name: String(q).trim(), display_name: hit.display_name || String(q), lat: la, lon: lo, from: 'geocode', geocoded_at: g.fetched_at, geocode_cached: g.cached };
+        const shown = typeof hit.display_name === 'string' && hit.display_name.trim() ? hit.display_name : String(q);
+        place = { name: String(q).trim(), display_name: shown, lat: la, lon: lo, from: 'geocode', geocoded_at: g.fetched_at, geocode_cached: g.cached, stale: Boolean(g.stale) };
     } else {
         throw new GuideError('fun.guide.invalid', 'q: a place to search for (or lat and lon)', { status: 422 });
     }
@@ -179,6 +197,12 @@ async function searchPlaces(upstream, { q = null, lat = null, lon = null, radius
     const answer = await upstream.overpass(query);
     const cap = clamp(Number(limit) || (config && config.osm.maxResults) || 30, 1, (config && config.osm.maxResults) || 30);
     const results = elementsToResults(answer.body && answer.body.elements, place, filters, cap);
+    // A part answer (OpenStreetMap down, our own copy keeping only some of the kinds asked) that leaves nothing once the
+    // filters are applied is not "nothing here": the places may be in the part it does not keep. It is an outage, never an
+    // empty answer a page, a cache or a crawler keeps.
+    if (answer.partial && !results.length) {
+        throw new GuideError('fun.guide.upstream', 'OpenStreetMap is not answering just now, and OpenVibe\'s own copy does not keep what you asked for here. Try again in a few minutes.');
+    }
     return {
         location: place,
         filters,
@@ -189,12 +213,17 @@ async function searchPlaces(upstream, { q = null, lat = null, lon = null, radius
         fetched_at: answer.fetched_at,
         cached: Boolean(answer.cached),
         stale: Boolean(answer.stale),
+        partial: Boolean(answer.partial),
+        location_stale: Boolean(place.stale),
         attribution: ATTRIBUTION,
         source: SOURCE,
     };
 }
 
+/** Was this guide answer given during an outage (any part of it from a saved answer past its time, or only part of one)? Then it is never kept. */
+const duringOutage = (result) => Boolean(result && (result.stale || result.partial || result.location_stale));
+
 module.exports = {
-    searchPlaces, queryFor, toResult, elementsToResults, radiusMetres, haversineKm, safeUrl, typeOf,
+    searchPlaces, duringOutage, queryFor, toResult, elementsToResults, radiusMetres, haversineKm, safeUrl, typeOf,
     ATTRIBUTION, SOURCE, KINDS, TYPE_LABEL, INDOOR, FAMILY,
 };
