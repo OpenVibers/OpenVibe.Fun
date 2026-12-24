@@ -433,7 +433,8 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
             if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            if (quest.visibility === 'hidden') return { ok: true, quest: wireQuest(quest), unchanged: true };
+            // taken down is status 'hidden': the column word 'hidden' alone is also how Only me and Specific people are kept
+            if (quest.status === 'hidden') return { ok: true, quest: wireQuest(quest), unchanged: true };
             const updated = await t.maybe("UPDATE fun_quests SET visibility = 'hidden', status = 'hidden', revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING *", [quest.id]);
             if (sharing) await sharing.setSystemAudience('quest', quest.slug, 'hidden', t);
             await search.sync(t, 'quest', wireQuest(updated));

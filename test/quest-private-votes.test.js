@@ -131,6 +131,22 @@ const { boot, check, done } = require('./helpers/boot');
                 Object.assign(t.ctx.sharing, { audienceOf, canView });
             }
         });
+
+        await check('a staff takedown of a Specific-people or Only-me quest is a takedown: no member, streamer or chat votes after it', async () => {
+            // The column word 'hidden' is also how Specific people and Only me are kept, so it cannot mean "already taken down".
+            for (const audience of [{ audience: 'people', members: [{ name: 'bo', role: 'viewer' }] }, { audience: 'private' }]) {
+                const slug = await suggest(audience.members ? 'Spot a bench with a plaque' : 'Spot a bench with a cat on it', open.board.id);
+                await setAudience(slug, audience);
+                const hide = await t.get(`/api/v1/quests/${slug}/hide`, { as: mod, method: 'POST' });
+                assert.strictEqual(hide.status, 200, hide.text);
+                assert.strictEqual(await t.ctx.s.db.value('SELECT status FROM fun_quests WHERE slug = $1', [slug]), 'hidden', 'the takedown is kept');
+                assert.strictEqual((await vote(slug, bo)).status, 404, 'a member no longer votes');
+                assert.strictEqual((await vote(slug, kim)).status, 404, 'nor its streamer');
+                assert.strictEqual(await votes(slug), 0);
+                const again = await t.get(`/api/v1/quests/${slug}/hide`, { as: mod, method: 'POST' });
+                assert.strictEqual(again.status, 200, 'a second takedown changes nothing');
+            }
+        });
     } finally {
         await t.close();
     }
