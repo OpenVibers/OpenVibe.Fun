@@ -334,7 +334,7 @@ function createPageRoutes(ctx) {
             title: out.plan.title,
             description: (out.plan.summary || 'A group plan on OpenVibe.Fun').slice(0, 160),
             jsonLd: out.plan.visibility === 'public' ? [seo.jsonLd.webPage({ name: out.plan.title, url: `${base()}/plans/${out.plan.slug}`, description: (out.plan.summary || 'A group plan on OpenVibe.Fun').slice(0, 160), siteUrl: base() })] : [],
-            body: raw(views.plan({ p: out.plan, options: out.options, winner: out.winner, signedIn: Boolean(signedIn(req)), mine: out.isOwner, staff: staffViewer(req), flash, problem, myOptionId: out.plan.my_option_id, totalVotes: out.plan.total_votes, now: s.now(), base: base() })),
+            body: raw(views.plan({ p: out.plan, options: out.options, winner: out.winner, today: out.today, signedIn: Boolean(signedIn(req)), mine: out.isOwner, staff: staffViewer(req), flash, problem, myOptionId: out.plan.my_option_id, totalVotes: out.plan.total_votes, now: s.now(), base: base() })),
         }, status);
     }
     r.get('/plans/:slug', (req, res) => renderPlan(req, res, { flash: req.query.reported === '1' ? 'Thank you. Staff will look at the report.' : req.query.decided === '1' ? 'The winner is chosen.' : null }));
@@ -363,14 +363,16 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/plans/:slug/today', guard, async (req, res) => {
-        const out = await store.planForToday(String(req.params.slug || ''));
+        const out = await store.planForToday(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
         if (!out) return notFound(req, res);
         if (out.error === 'not_decided') return renderPlan(req, res, { problem: 'Decide the plan before adding it to Today.', status: 409 });
+        if (out.error === 'audience_unknown') return renderPlan(req, res, { problem: 'Who can see this plan could not be checked just now, so nothing was sent to OpenVibe.Today. Try again in a moment.', status: 503 });
+        if (out.error === 'not_public') return renderPlan(req, res, { problem: 'Only a public plan can go on OpenVibe.Today: a Today event is seen by others. Use Remind me for a reminder only you get.', status: 409 });
         if (!out.winner) return renderPlan(req, res, { problem: 'This plan has no chosen option.', status: 409 });
         if (new Date(out.plan.starts_at).getTime() < Date.now() + 5 * 60_000) return renderPlan(req, res, { problem: 'The plan starts too soon to add it to Today.', status: 409 });
         if (!req.viewer.token) return renderPlan(req, res, { problem: 'Sign in again to add the plan to Today.', status: 401 });
         try {
-            const created = await upstreams.todayCreate({ token: req.viewer.token, body: planEvent(config, out.plan, out.winner), idempotencyKey: `fun-plan-${out.plan.id}` });
+            const created = await upstreams.todayCreate({ token: req.viewer.token, body: planEvent(config, out.plan, out.winner, { audience: out.audience }), idempotencyKey: `fun-plan-${out.plan.id}` });
             return res.redirect(303, created.url);
         } catch (err) {
             return renderPlan(req, res, { problem: err.message || 'OpenVibe.Today did not answer.', status: err.status || 502 });
@@ -385,7 +387,7 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/plans/:slug/report', guard, async (req, res) => {
-        const plan = await store.planBySlug(String(req.params.slug || ''));
+        const plan = await store.planForReader(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
         if (!plan) return notFound(req, res);
         const b = req.body || {};
         const out = await store.createReport({ targetKind: 'plan', targetId: plan.id, subject: req.viewer.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });

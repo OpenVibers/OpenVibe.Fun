@@ -102,7 +102,7 @@ gets per-actor minute/hour limits (`FUN_LIMITS_MINUTE`, `FUN_LIMITS_HOUR`).
 | `GET /plans?limit=&cursor=&city=` | public group plans |
 | `GET /plans/:slug` | one plan with options, vote counts and the winner |
 | `POST /plans` | start a plan: title, start, timezone, 1–10 options |
-| `POST /plans/:slug/options\|vote\|decide\|today` | add an option, cast one vote, choose the winner (tie refused), add the winner to your own Today |
+| `POST /plans/:slug/options\|vote\|decide\|today` | add an option, cast one vote, choose the winner (tie refused), add a public plan's winner to your own Today as a public event |
 | `POST /plans/:slug/hide` | staff hides a plan and writes a Search tombstone |
 | `POST /plans/:slug/report` | signed-in report |
 | `GET /reports` | staff: open reports |
@@ -112,7 +112,7 @@ Validation refusals are `400 { code: "fun.invalid" }` (or `fun.quest.invalid`, `
 `fun.streamer_required`, `fun.streamer_username`, `fun.cross_site`, `fun.not_found`, `fun.quest_not_found`,
 `fun.plan_not_found`, `fun.board_not_found`, `fun.board_closed`, `fun.board_full`, `fun.quest_closed`,
 `fun.quest_state`, `fun.quest_quorum`, `fun.plan_owner`, `fun.plan_closed`, `fun.plan_tie`,
-`fun.plan_no_votes`, `fun.plan_not_decided`, `fun.rate_limited`, `fun.guide.invalid`, `fun.guide.not_found`,
+`fun.plan_no_votes`, `fun.plan_not_decided`, `fun.plan_not_public`, `fun.plan_audience_unavailable`, `fun.rate_limited`, `fun.guide.invalid`, `fun.guide.not_found`,
 `fun.guide.upstream`, `fun.channel_not_found`, `fun.live.unavailable`, `fun.today.*`.
 
 ## IRL quests and safety
@@ -173,7 +173,11 @@ A plan has 1–10 options and one vote per person (or public chat username); a v
 The owner or staff decides; a tie is `409 fun.plan_tie`. A decided plan's winner can be added to the viewer's own
 Today: `POST /plans/:slug/today` calls Today's public `POST /api/v1/events` with the viewer's Network token and
 `Idempotency-Key: fun-plan-<plan id>`. Fun never fans out to other people's calendars; each person adds it to
-their own Today. A hidden plan is 404 to the public.
+their own Today. A hidden plan is 404 to the public. Today has no "only me" event (`public` or `followers`), so
+only a plan for Everyone goes there, as `public`; a plan for anyone with the link, specific people or only its owner is
+`409 fun.plan_not_public` before Today is called, and its page says so instead of offering the button. The page and
+both POSTs take this from the plan's share row; only a lookup that finds no row falls back to the old column, and a
+lookup that fails sends nothing (`503 fun.plan_audience_unavailable`).
 
 ## Pages
 
@@ -206,7 +210,8 @@ Each public quest is one `search.index-document@1` (owner `fun`, type `quest`, p
 type `plan` (`/plans/<slug>`). The document carries the public title/brief/body, facets (`status`, `category`,
 `city`, `accessible`, `streamer`, `source`), human authorship and a Live channel provenance reference for a quest.
 Publishing, accepting, moving or deciding writes/updates the document in the same transaction; hiding or
-cancelling writes a tombstone. Rows live in `fun_outbox`; the relay is deliberately not in v1 and needs the
+cancelling writes a tombstone, and so does a Share sheet change that takes it off Everyone (one back to Everyone
+indexes it again). Rows live in `fun_outbox`; the relay is deliberately not in v1 and needs the
 `search.document.write` grant.
 
 ## The first proof (covered by the tests)
@@ -242,10 +247,10 @@ SSO, pages/cache, coins opt-in, and account export/deletion.
 AGPL-3.0-only. See [LICENSE](LICENSE).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.489.0
-- openvibe-sdk: v0.237.0
-- openvibe-shared: v4.490.0
-- openvibe-publishing: v1.12.3
+- openvibe-contracts: v0.497.0
+- openvibe-sdk: v0.246.0
+- openvibe-shared: v4.519.0
+- openvibe-publishing: v1.16.0
 <!-- versions:end -->
 
 ### Username rollout

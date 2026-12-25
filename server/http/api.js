@@ -36,6 +36,9 @@ const ideas = require('../quests/ideas');
 const { planEvent } = require('../today');
 const { duringOutage } = require('../guide/places');
 
+const AUDIENCE_UNKNOWN = 'Who can see this plan could not be checked just now, so nothing was sent to OpenVibe.Today. Try again in a moment.';
+const NOT_PUBLIC = 'Only a public plan can go on OpenVibe.Today: a Today event is seen by others. Use Remind me for a reminder only you get.';
+
 function createApi(ctx) {
     const { config, s, principal, store, guide, upstreams, coins } = ctx;
     const r = asyncRouter();
@@ -314,14 +317,16 @@ function createApi(ctx) {
     });
 
     r.post('/plans/:slug/today', requirePerson, async (req, res) => {
-        const out = await store.planForToday(String(req.params.slug || ''));
+        const out = await store.planForToday(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
         if (!out) return problem(res, 404, 'fun.plan_not_found', 'No such plan.');
         if (out.error === 'not_decided') return problem(res, 409, 'fun.plan_not_decided', 'Decide the plan before adding it to Today.');
+        if (out.error === 'audience_unknown') return problem(res, 503, 'fun.plan_audience_unavailable', AUDIENCE_UNKNOWN);
+        if (out.error === 'not_public') return problem(res, 409, 'fun.plan_not_public', NOT_PUBLIC);
         if (!out.winner) return problem(res, 409, 'fun.plan_no_winner', 'This plan has no chosen option.');
         const plan = out.plan;
         if (new Date(plan.starts_at).getTime() < Date.now() + 5 * 60_000) return problem(res, 409, 'fun.plan_too_late', 'The plan starts too soon to add it to Today.');
         if (!req.principal.token) return problem(res, 401, 'fun.sign_in_required', 'A person\'s Network token is needed to add a plan to Today.');
-        const body = planEvent(config, plan, out.winner);
+        const body = planEvent(config, plan, out.winner, { audience: out.audience });
         try {
             const created = await upstreams.todayCreate({ token: req.principal.token, body, idempotencyKey: `fun-plan-${plan.id}` });
             return res.status(201).json({ event_id: created.id, url: created.url });
@@ -337,7 +342,7 @@ function createApi(ctx) {
     });
 
     r.post('/plans/:slug/report', requirePerson, async (req, res) => {
-        const plan = await store.planBySlug(String(req.params.slug || ''));
+        const plan = await store.planForReader(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
         if (!plan) return problem(res, 404, 'fun.plan_not_found', 'No such plan.');
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await store.createReport({ targetKind: 'plan', targetId: plan.id, subject: req.principal.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
