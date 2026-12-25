@@ -111,6 +111,65 @@ const { createApp } = require('../server/app');
             assert.ok(guest.text.includes('Dance in the park'));
         });
 
+        await check('a share change that ends Everyone tombstones the Search document; one that starts it indexes it', async () => {
+            // 12-23: a public plan made "Only me" from the Share sheet kept its title, options and winner in Search
+            const docs = async (id) => (await t.ctx.s.db.many('SELECT topic, payload FROM fun_outbox ORDER BY created_at, event_id'))
+                .filter((r) => r.payload.id === id).map((r) => ({ topic: r.topic, revision: Number(r.payload.revision), deleted: r.payload.deleted }));
+            const made = await t.ctx.store.createPlan({ ownerSubject: kim.subject, ownerUsername: 'kim', title: 'Rooftop picnic', startsAt: future, visibility: 'public', options: [{ title: 'The garden roof' }] });
+            assert.strictEqual(made.ok, true, made.message);
+            const p = made.plan;
+            const first = await docs(p.id);
+            assert.strictEqual(first.length, 1);
+            assert.strictEqual(first[0].deleted, false, 'a public plan is indexed');
+            for (const audience of ['private', 'people', 'link']) {
+                const before = await docs(p.id);
+                const last = before[before.length - 1];
+                const body = audience === 'people' ? { audience, members: [{ name: 'bo', role: 'viewer' }] } : { audience };
+                if (audience !== 'private') {
+                    assert.strictEqual((await setShare('plan', p.slug, { audience: 'public' }, kim)).status, 200);
+                    const widened = await docs(p.id);
+                    assert.strictEqual(widened.length, before.length + 1, 'made Everyone again, it is indexed again');
+                    assert.strictEqual(widened[widened.length - 1].deleted, false);
+                    assert.ok(widened[widened.length - 1].revision > last.revision);
+                }
+                const mid = await docs(p.id);
+                const saved = await setShare('plan', p.slug, body, kim);
+                assert.strictEqual(saved.status, 200, saved.text);
+                const after = await docs(p.id);
+                assert.strictEqual(after.length, mid.length + 1, `${audience}: one more document change`);
+                const tomb = after[after.length - 1];
+                assert.strictEqual(tomb.topic, 'fun.index_document.deleted', `${audience}: tombstoned`);
+                assert.strictEqual(tomb.deleted, true);
+                assert.ok(tomb.revision > mid[mid.length - 1].revision, `${audience}: at a newer revision than the indexed one, so Search takes it`);
+            }
+            // between two narrow audiences nothing was indexed, so nothing is queued
+            const quiet = (await docs(p.id)).length;
+            assert.strictEqual((await setShare('plan', p.slug, { audience: 'private' }, kim)).status, 200);
+            assert.strictEqual((await docs(p.id)).length, quiet, 'link to Only me queues nothing');
+
+            // a quest its streamer takes off Everyone the same way
+            const board = await t.ctx.store.createBoard({ streamerSubject: kim.subject, title: 'Sunday quests', liveUsername: 'kim', chatUsername: 'kimchat' });
+            const sug = await t.ctx.store.createSuggestion({ boardId: board.board.id, subject: bo.subject, title: 'Kite in the park', brief: 'Fly a kite for ten minutes.', category: 'silly' });
+            assert.strictEqual((await t.ctx.store.acceptQuest({ slug: sug.quest.slug, subject: kim.subject })).ok, true);
+            const q0 = await docs(sug.quest.id);
+            assert.strictEqual(q0[q0.length - 1].deleted, false, 'the accepted quest is indexed');
+            assert.strictEqual((await setShare('quest', sug.quest.slug, { audience: 'link' }, kim)).status, 200);
+            const q1 = await docs(sug.quest.id);
+            assert.strictEqual(q1[q1.length - 1].topic, 'fun.index_document.deleted', 'the quest made link-only is tombstoned');
+            assert.ok(q1[q1.length - 1].revision > q0[q0.length - 1].revision);
+
+            // the tombstone and the audience go together: if the tombstone cannot be queued, the audience stays
+            const back = await setShare('plan', p.slug, { audience: 'public' }, kim);
+            assert.strictEqual(back.status, 200);
+            const realSync = t.ctx.search.sync;
+            t.ctx.search.sync = async () => { throw new Error('outbox down'); };
+            let refused;
+            try { refused = await setShare('plan', p.slug, { audience: 'private' }, kim); } finally { t.ctx.search.sync = realSync; }
+            assert.ok(refused.status >= 500, `a failed tombstone fails the change: ${refused.status}`);
+            assert.deepStrictEqual(await audienceRow('plan', p.slug), { audience: 'public' }, 'the audience did not narrow without its tombstone');
+            assert.strictEqual(await column(p.slug), 'public');
+        });
+
         done();
     } finally {
         await t.close();

@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const { ids } = require('openvibe-contracts');
 const safety = require('./quests/safety');
+const { todayVisibility } = require('./today');
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
@@ -137,10 +138,22 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     /**
      * The audience a quest or plan really has (design 2026-11-06, step 6): its share row, or — for a row made before
      * the move — its old column, 1:1. The column is kept written on every change, so gathered queries still filter on it.
+     * Only a lookup that answers "no row" falls back to the column: a lookup that fails is null (unknown), never the
+     * column's word, because a stale `public` column would then read, and publish, a plan whose share says link (12-22).
      */
     async function audienceOf(kind, slug, column) {
-        const moved = sharing ? await sharing.audienceOf(kind, slug).catch(() => null) : null;
-        return moved || ({ public: 'public', unlisted: 'link', hidden: 'private' })[column] || 'private';
+        if (sharing) {
+            let moved;
+            try { moved = await sharing.audienceOf(kind, slug); } catch { return null; }
+            if (moved) return moved;
+        }
+        return ({ public: 'public', unlisted: 'link', hidden: 'private' })[column] || 'private';
+    }
+    /** The one publication decision for Today, for the POSTs and the page alike: 'public', 'not_public' or 'unknown'. */
+    async function todayDecision(plan) {
+        const audience = await audienceOf('plan', plan.slug, plan.visibility);
+        if (audience === null) return { today: 'unknown', audience };
+        return { today: todayVisibility(plan, audience) ? 'public' : 'not_public', audience };
     }
 
     /** Whether this viewer may read it: the owner and staff always, Everyone/link anyone, Specific people only members. */
@@ -152,6 +165,16 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             return await sharing.canView(subject ? { kind: 'user', subject } : null, kind, slug).catch(() => false);
         }
         return false;
+    }
+    /**
+     * The plan by its slug, or null for a reader who may not see it. Slugs come from titles, so a private plan's slug is
+     * easy to guess: every write and lookup on a plan answers "No such plan" to anyone who could not open its page.
+     */
+    async function planForReader(slug, { subject = null, staff = false } = {}, t) {
+        const plan = await planBySlug(slug, t);
+        if (!plan) return null;
+        const owner = Boolean(subject && plan.owner_subject === subject);
+        return await readerMaySee('plan', plan.slug, plan.visibility, { subject, staff, owner }) ? plan : null;
     }
     async function planById(id, t) {
         return await q(t).maybe('SELECT * FROM fun_plans WHERE id = $1', [String(id || '')]);
@@ -555,7 +578,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         const t = clean(title, 120);
         if (t.length < 1 || t.length > 120) return refusal(400, 'fun.plan.invalid', 'option title must be 1 to 120 characters', 'title');
         return await s.tx(async (tx) => {
-            const plan = await planBySlug(slug, tx);
+            const plan = await planForReader(slug, { subject, staff }, tx);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && plan.owner_subject !== subject) return refusal(403, 'fun.plan_owner', 'Only the plan owner can add an option.');
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
@@ -609,7 +632,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
 
     async function decidePlan({ slug, subject, staff = false }) {
         return await s.tx(async (t) => {
-            const plan = await planBySlug(slug, t);
+            const plan = await planForReader(slug, { subject, staff }, t);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && plan.owner_subject !== subject) return refusal(403, 'fun.plan_owner', 'Only the plan owner can decide it.');
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
@@ -643,6 +666,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             options,
             winner: plan.winner_option_id ? options.find((o) => o.id === plan.winner_option_id) || null : null,
             isOwner,
+            today: (await todayDecision(plan)).today,
         };
     }
 
@@ -671,18 +695,23 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         };
     }
 
-    async function planForToday(slug) {
-        const plan = await planBySlug(slug);
+    async function planForToday(slug, { subject = null, staff = false } = {}) {
+        const plan = await planForReader(slug, { subject, staff });
         if (!plan) return null;
         if (plan.status !== 'decided' || !plan.winner_option_id) return { plan: wirePlan(plan), error: 'not_decided' };
+        // Reading a plan is not publishing it: a Today event is seen by others, so only a plan for Everyone goes there,
+        // and a share lookup that failed publishes nothing
+        const { today, audience } = await todayDecision(plan);
+        if (today === 'unknown') return { plan: wirePlan(plan), error: 'audience_unknown' };
+        if (today !== 'public') return { plan: wirePlan(plan), error: 'not_public' };
         const options = (await db.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [plan.id])).map((o) => wireOption(o));
-        return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null };
+        return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null, audience };
     }
 
     /** Staff takes a plan down; its owner removes it (12-07: an owner had no way to remove a plan of their own). */
     async function hidePlan({ slug, staff = false, subject = null }) {
         return await s.tx(async (t) => {
-            const plan = await planBySlug(slug, t);
+            const plan = await planForReader(slug, { subject, staff }, t);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && !(subject && plan.owner_subject === subject)) return refusal(403, 'fun.staff_required', 'Only its owner or staff can remove a plan.');
             // removed is cancelled: 'hidden' alone is also how "Only me" is kept, so it cannot mean removed
@@ -745,9 +774,26 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await db.many("SELECT slug, title, summary, status, city, starts_at FROM fun_plans WHERE visibility = 'public' AND status IN ('voting','decided') ORDER BY starts_at ASC LIMIT $1", [limit]);
     }
 
+    /**
+     * A share change moved a quest or plan into or out of Everyone (server/sharing.js, same transaction): its Search
+     * document follows, at a new revision, so a narrowed one is tombstoned and a widened one is indexed.
+     */
+    async function syncPublication(kind, slug, t) {
+        if (kind === 'plan') {
+            const row = await t.maybe('UPDATE fun_plans SET revision = revision + 1 WHERE slug = $1 RETURNING *', [String(slug)]);
+            if (!row) return;
+            const options = (await t.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [row.id])).map((o) => wireOption(o));
+            await search.sync(t, 'plan', wirePlan(row, { options }), options);
+        } else if (kind === 'quest') {
+            const row = await t.maybe('UPDATE fun_quests SET revision = revision + 1 WHERE slug = $1 RETURNING *', [String(slug)]);
+            if (row) await search.sync(t, 'quest', wireQuest(row));
+        }
+    }
+
     return {
+        syncPublication,
         wireBoard, wireQuest, wirePlan, wireOption, wireReport, wireReward,
-        byQuestSlug, byQuestId, boardById, planBySlug, planById, uniqueSlug,
+        byQuestSlug, byQuestId, boardById, planBySlug, planForReader, planById, uniqueSlug,
         createBoard, boardForSubject, boardPage, openBoardsForChat, createSuggestion, questsForSubject,
         castQuestVote, recordQuestCheck, acceptQuest, setQuestStatus, verifyQuest, hideQuest, questForPage,
         listQuests, featuredQuests,

@@ -32,7 +32,7 @@ function shareViewer(v) {
     return { subject: { type: 'user', id: String(v.subject) }, staff: false };
 }
 
-function createSharing({ db, config, fetchImpl = globalThis.fetch, log = console } = {}) {
+function createSharing({ db, config, fetchImpl = globalThis.fetch, log = console, onPublicChange = null } = {}) {
     const base = String(config.networkInternalUrl || '').replace(/\/+$/, '');
     const tokens = config.oauth && config.oauth.clientSecret ? serviceAuth.createTokenClient({
         tokenUrl: base + '/oauth/token',
@@ -95,12 +95,21 @@ function createSharing({ db, config, fetchImpl = globalThis.fetch, log = console
         if (!res.ok) throw new Error('Events answered ' + res.status);
     }
 
-    /** The share change writes the old column, in the same transaction, so an old reader sees the narrower word. */
+    /**
+     * The share change writes the old column, in the same transaction, so an old reader sees the narrower word. When it
+     * moves the quest or plan into or out of Everyone, `onPublicChange` re-queues its Search document in that same
+     * transaction (12-23: a public plan made "Only me" kept its title, options and winner in Search). If that fails,
+     * the share change fails with it: the audience never narrows while its document stays published.
+     */
     async function onAudienceChange(ref, audience, tx) {
         const table = TABLE[ref.kind];
         if (!table) return;
-        await tx.exec(`UPDATE ${table} SET visibility = $1, updated_at = now() WHERE slug = $2`,
-            [COLUMN_OF_AUDIENCE[audience] || 'hidden', String(ref.id)]);
+        const column = COLUMN_OF_AUDIENCE[audience] || 'hidden';
+        const before = await tx.maybe(`SELECT visibility FROM ${table} WHERE slug = $1 FOR UPDATE`, [String(ref.id)]);
+        await tx.exec(`UPDATE ${table} SET visibility = $1, updated_at = now() WHERE slug = $2`, [column, String(ref.id)]);
+        if (before && onPublicChange && (before.visibility === 'public') !== (column === 'public')) {
+            await onPublicChange(ref.kind, String(ref.id), tx);
+        }
     }
 
     const shares = createShares({
