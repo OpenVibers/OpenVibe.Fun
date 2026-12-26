@@ -51,7 +51,9 @@ let RELEASE = 'dev';
 function setRelease(id) { if (id) RELEASE = String(id); }
 
 /**
- * o: title, description, body (html), viewer, config, path, index, cache, crumbs, jsonLd, styles
+ * o: title, description, body (html), viewer, config, path, index, cache, crumbs, jsonLd, styles, viewOpen
+ * viewOpen: the "service:kind:id" of the one public item this page shows; the shared kit counts the page opened once,
+ * also after a Boost move (it copies <main>'s attributes), and stops when the page is left. Empty for anything else.
  */
 function renderPage(o) {
     const viewer = o.viewer || { kind: 'anonymous' };
@@ -109,7 +111,7 @@ ${render(scripts)}
         body: `<a class="skip" href="#main">Skip to content</a>
 <div id="navbar-mount"></div>
 <noscript><div class="account-bar" role="navigation" aria-label="Account">${account}</div></noscript>
-<main id="main" class="fu ov-room" style="${rooms.style('fun')}">
+<main id="main" class="fu ov-room" style="${rooms.style('fun')}"${o.viewOpen ? ` data-ov-view-open="${esc(o.viewOpen)}"` : ''}>
 ${crumbs}
 ${render(o.body)}
 </main>

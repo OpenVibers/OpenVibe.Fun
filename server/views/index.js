@@ -21,6 +21,7 @@
 const { esc } = require('../render/html');
 const sc = require('openvibe-shared/showcase');
 const { remindLink } = require('./remind');
+const { PUBLIC_QUEST_STATUSES } = require('../store');
 
 const STATUS_LABEL = { suggested: 'Suggested', accepted: 'Accepted', live: 'Live now', completed: 'Completed', verified: 'Verified', rejected: 'Not chosen', hidden: 'Hidden', voting: 'Voting', decided: 'Decided', cancelled: 'Cancelled' };
 const CATEGORY_LABEL = { near_me: 'Near me', outside: 'Outside', brainy: 'Brainy', silly: 'Silly', chill: 'Chill' };
@@ -34,16 +35,34 @@ const fetched = (iso) => (iso ? `<time datetime="${esc(iso)}">${when(iso)}</time
 const pct = (n, total) => (total ? Math.round((Number(n) / Number(total)) * 100) : 0);
 const safeHttp = (v) => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : null);
 
+/**
+ * Views (the owner, 12-25: "add the views feature to everything else"): the one name OpenVibe.Media counts a quest or
+ * a plan by, the owner/type/id of its Search document (server/search.js), so another site showing it names the same
+ * item. '' for anything not public: an unlisted, private, hidden, rejected or cancelled one is counted for nobody and
+ * shows no number. The shared kit (ov-views.js, loaded by the navbar) does the counting and draws the eye and number.
+ */
+function viewRef(kind, item) {
+    if (!item || item.visibility !== 'public' || !item.id) return '';
+    if (kind === 'quest') return PUBLIC_QUEST_STATUSES.includes(item.status) ? `fun:quest:${item.id}` : '';
+    if (kind === 'plan') return item.status === 'voting' || item.status === 'decided' ? `fun:plan:${item.id}` : '';
+    return '';
+}
+/** A card's ref; its impression counts once it is on screen for a second. */
+const viewAttr = (ref) => (ref ? ` data-ov-view="${esc(ref)}"` : '');
+/** The place the eye and the number go: inside a card it is the card's; with `own` it names the item itself (a page). */
+const viewCount = (ref, own = false) => (ref ? `<span class="fu-views" data-ov-view-count${own ? `="${esc(ref)}"` : ''}></span>` : '');
+
 function empty(text, href = '/guide', label = 'Open the guide') {
     return `<div class="fu-empty"><p>${esc(text)}</p><a class="fu-btn fu-btn-quiet" href="${esc(href)}">${esc(label)}</a></div>`;
 }
 
 function questCard(q) {
-    return `<li class="fu-quest-card" data-quest="${esc(q.slug)}">
+    const ref = viewRef('quest', q);
+    return `<li class="fu-quest-card" data-quest="${esc(q.slug)}"${viewAttr(ref)}>
 <a class="fu-quest-link" href="/q/${esc(q.slug)}">
 <span class="fu-quest-title">${esc(q.title)}</span>
 <span class="fu-quest-meta">${statusBadge(q.status)} · ${categoryLabel(q.category)}${q.accessible ? ' · <span class="fu-accessible">Accessible</span>' : ''}</span>
-<span class="fu-quest-facts">${q.votes == null ? '' : `<strong class="fu-votes">${Number(q.votes)}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'} · `}${q.streamer_username ? `@${esc(q.streamer_username)} on Live` : ''}${q.city ? ` · ${esc(q.city)}` : ''}</span>
+<span class="fu-quest-facts">${q.votes == null ? '' : `<strong class="fu-votes">${Number(q.votes)}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'} · `}${q.streamer_username ? `@${esc(q.streamer_username)} on Live` : ''}${q.city ? ` · ${esc(q.city)}` : ''}${viewCount(ref)}</span>
 </a></li>`;
 }
 
@@ -51,11 +70,12 @@ function planCard(p, { now = Date.now(), base = '' } = {}) {
     // "Remind me" for the moment the plan starts (plan L48 R3): a quiet link in the card's own line, only when the
     // start is still ahead.
     const remind = remindLink(p, { now, url: base ? `${base}/plans/${encodeURIComponent(p.slug)}` : '' });
-    return `<li class="fu-plan-card" data-plan="${esc(p.slug)}">
+    const ref = viewRef('plan', p);
+    return `<li class="fu-plan-card" data-plan="${esc(p.slug)}"${viewAttr(ref)}>
 <a class="fu-plan-link" href="/plans/${esc(p.slug)}">
 <span class="fu-plan-title">${esc(p.title)}</span>
 </a>
-<span class="fu-plan-meta">${statusBadge(p.status)} · ${when(p.starts_at)}${p.city ? ` · ${esc(p.city)}` : ''}${remind ? ` · ${remind}` : ''}</span>
+<span class="fu-plan-meta">${statusBadge(p.status)} · ${when(p.starts_at)}${p.city ? ` · ${esc(p.city)}` : ''}${viewCount(ref)}${remind ? ` · ${remind}` : ''}</span>
 </li>`;
 }
 
@@ -256,9 +276,9 @@ ${b.status === 'open' && signedIn ? `<section class="fu-section" id="fu-suggest"
 </form></section>` : ''}
 ${mine || staff ? `<section class="fu-section" id="fu-deal"><form method="post" action="/quests/boards/${esc(b.id)}/idea" class="fu-inline"><button class="fu-btn fu-btn-quiet" type="submit">Deal a safe idea</button><span class="fu-fine">from the curated deck; no AI call</span></form></section>` : ''}
 <section class="fu-section" id="fu-board-quests" aria-labelledby="fu-board-quests-h"><div class="fu-head-row"><h2 id="fu-board-quests-h">Suggestions</h2><span class="fu-count">${list.length} of ${b.max_suggestions}</span></div>
-${list.length ? `<ol class="fu-quests">${list.map((q) => `<li class="fu-quest-card${q.status === 'accepted' ? ' is-accepted' : ''}" data-quest="${esc(q.slug)}">
+${list.length ? `<ol class="fu-quests">${list.map((q) => `<li class="fu-quest-card${q.status === 'accepted' ? ' is-accepted' : ''}" data-quest="${esc(q.slug)}"${viewAttr(viewRef('quest', q))}>
 <div class="fu-quest-body"><a class="fu-quest-title" href="/q/${esc(q.slug)}">${esc(q.title)}</a>
-<span class="fu-quest-meta">${statusBadge(q.status)} · ${categoryLabel(q.category)} · <strong>${Number(q.votes) || 0}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'}${q.accessible ? ' · accessible' : ''}</span>
+<span class="fu-quest-meta">${statusBadge(q.status)} · ${categoryLabel(q.category)} · <strong>${Number(q.votes) || 0}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'}${q.accessible ? ' · accessible' : ''}${viewCount(viewRef('quest', q))}</span>
 ${q.status === 'accepted' ? '<p class="fu-fine">This is the quest. It is public and on the Search feed.</p>' : ''}</div>
 ${signedIn && q.status === 'suggested' ? `<form method="post" action="/quests/${esc(q.slug)}/vote" class="fu-inline"><button class="fu-btn fu-btn-small" type="submit">Vote</button></form>` : ''}
 ${(mine || staff) && q.status === 'suggested' ? `<form method="post" action="/quests/${esc(q.slug)}/accept" class="fu-inline"><button class="fu-btn fu-btn-small fu-btn-quiet" type="submit">Accept this one</button></form>` : ''}
@@ -272,7 +292,7 @@ function quest({ q, board: b, live = null, signedIn = false, voted = false, mine
     const owner = mine || staff;
     return `<div class="fu-wrap" id="fu-quest" data-quest="${esc(q.slug)}">
 <article class="fu-quest-detail">
-<header class="fu-page-h"><p class="fu-kicker">${categoryLabel(q.category)} · ${statusBadge(q.status)}${mine ? ' · your quest' : ''}</p><h1>${esc(q.title)}</h1>
+<header class="fu-page-h"><p class="fu-kicker">${categoryLabel(q.category)} · ${statusBadge(q.status)}${mine ? ' · your quest' : ''}${viewCount(viewRef('quest', q), true)}</p><h1>${esc(q.title)}</h1>
 ${mine ? `<p><button type="button" class="fu-btn fu-btn-quiet" data-ov-share-sheet data-kind="quest" data-id="${esc(q.slug)}" data-title="${esc(q.title)}">Share</button></p>` : ''}
 <p class="fu-lede">${esc(q.brief)}</p>
 <dl class="fu-facts"><div><dt>Votes</dt><dd><strong id="fu-quest-votes">${Number(q.votes) || 0}</strong></dd></div><div><dt>Verification checks</dt><dd id="fu-quest-checks">${Number(q.checks) || 0}</dd></div><div><dt>On Live</dt><dd>${q.streamer_username && q.stream_url ? `<a href="${esc(q.stream_url)}" rel="noopener">@${esc(q.streamer_username)}</a>${live && live.live ? ' · live now' : ''}` : '—'}</dd></div><div><dt>Badge</dt><dd>${q.reward_badge ? esc(q.reward_badge) : 'paid on verification'}</dd></div></dl>
@@ -362,7 +382,7 @@ function plan({ p, options = [], winner = null, today = 'not_public', signedIn =
     const remind = remindLink(p, { now, url: base ? `${base}/plans/${encodeURIComponent(p.slug)}` : '', action: true });
     return `<div class="fu-wrap" id="fu-plan" data-plan="${esc(p.slug)}">
 <article class="fu-plan-detail">
-<header class="fu-page-h"><p class="fu-kicker">${statusBadge(p.status)} · ${p.visibility === 'public' ? 'public' : p.visibility === 'unlisted' ? 'share link' : 'private'}</p><h1>${esc(p.title)}</h1>
+<header class="fu-page-h"><p class="fu-kicker">${statusBadge(p.status)} · ${p.visibility === 'public' ? 'public' : p.visibility === 'unlisted' ? 'share link' : 'private'}${viewCount(viewRef('plan', p), true)}</p><h1>${esc(p.title)}</h1>
 ${mine ? `<p><button type="button" class="fu-btn fu-btn-quiet" data-ov-share-sheet data-kind="plan" data-id="${esc(p.slug)}" data-title="${esc(p.title)}">Share</button></p>` : ''}
 <p class="fu-lede">${p.summary ? esc(p.summary) : `A group plan${p.city ? ` in ${esc(p.city)}` : ''}.`}</p>
 <dl class="fu-facts"><div><dt>Starts</dt><dd>${when(p.starts_at)}</dd></div><div><dt>Timezone</dt><dd>${esc(p.timezone)}</dd></div><div><dt>Votes</dt><dd id="fu-plan-total">${Number(totalVotes) || 0}</dd></div><div><dt>Voting closes</dt><dd>${when(p.closes_at)}</dd></div></dl></header>
@@ -454,6 +474,6 @@ ${q.place_name ? `<p class="fu-overlay-place">${esc(q.place_name)}</p>` : ''}
 
 module.exports = {
     home, guide, quests, questNew, board, quest, livePage, plans, plan, planNew, developers, signIn, notFound, overlay,
-    questCard, planCard, miniMap, placeCard, eventCard, statusBadge, categoryLabel, cityMotif,
+    questCard, planCard, viewRef, miniMap, placeCard, eventCard, statusBadge, categoryLabel, cityMotif,
     STATUS_LABEL, CATEGORY_LABEL, KIND_LABEL,
 };
