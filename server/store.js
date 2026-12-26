@@ -327,8 +327,16 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         if (!voter) return refusal(403, 'fun.person_required', 'A vote needs a signed-in person or a public chat username.');
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
-            if (!quest || quest.visibility === 'hidden' || quest.status === 'hidden' || quest.status === 'rejected') return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            if (via === 'chat' && (!chatChannel || (await boardById(quest.board_id, t))?.chat_subject !== chatChannel)) return refusal(404, 'fun.quest_not_found', 'No such quest in this channel.');
+            // Who may vote is who may see it, as for a plan (12-23: "Only me" and "Specific people" are kept as the column value 'hidden', and the
+            // vote refused every one of them, its streamer's and its members' too). A staff takedown is status 'hidden', a passed-over suggestion
+            // 'rejected': both are refused below. A chat vote has no reader, so it counts only on Everyone and Anyone with the link.
+            const board = quest ? await boardById(quest.board_id, t) : null;
+            const owner = via === 'web' && Boolean(board && board.streamer_subject === subject);
+            if (!quest || quest.status === 'hidden' || quest.status === 'rejected'
+                || !await readerMaySee('quest', quest.slug, quest.visibility, { subject: via === 'web' ? subject : null, owner })) {
+                return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            }
+            if (via === 'chat' && (!chatChannel || !board || board.chat_subject !== chatChannel)) return refusal(404, 'fun.quest_not_found', 'No such quest in this channel.');
             if (quest.status === 'verified') return refusal(409, 'fun.quest_closed', 'A verified quest no longer takes votes.');
             await t.exec(
                 `INSERT INTO fun_quest_votes (quest_id, voter, subject, via, chat_message_id, created_at, updated_at)
@@ -349,6 +357,8 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
             if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            // A chat check is typed in a public channel by nobody in particular: like a chat vote, it counts only on a quest anyone may see.
+            if (via === 'chat' && !await readerMaySee('quest', quest.slug, quest.visibility, {})) return refusal(404, 'fun.quest_not_found', 'No such quest.');
             if (via === 'chat' && (!chatChannel || (await boardById(quest.board_id, t))?.chat_subject !== chatChannel)) return refusal(404, 'fun.quest_not_found', 'No such quest in this channel.');
             if (quest.status !== 'completed' && quest.status !== 'verified') return refusal(409, 'fun.quest_not_completed', 'A quest is checked only after the streamer marks it completed.');
             await t.exec(
@@ -469,7 +479,8 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
             if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            if (quest.visibility === 'hidden') return { ok: true, quest: wireQuest(quest), unchanged: true };
+            // taken down is status 'hidden': the column word 'hidden' alone is also how Only me and Specific people are kept
+            if (quest.status === 'hidden') return { ok: true, quest: wireQuest(quest), unchanged: true };
             const updated = await t.maybe("UPDATE fun_quests SET visibility = 'hidden', status = 'hidden', revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING *", [quest.id]);
             if (sharing) await sharing.setSystemAudience('quest', quest.slug, 'hidden', t);
             await search.sync(t, 'quest', wireQuest(updated));

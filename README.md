@@ -139,6 +139,10 @@ applies at most one command per message id (`fun_chat_seen`):
 Only the bounded command, message ID and permanent author reference needed to apply and erase a vote are used, not credentials or private chat. A voter key is a one-way hash of the immutable author. A re-read of the same public page
 changes nothing. Under `FUN_DRILL` the timer is not started; tests call `runOnce()`.
 
+Who may vote on a quest is who may see it, as for a plan: its streamer on Only me, its members on Specific people,
+anyone on Everyone or Anyone with the link; everyone else gets `404 fun.quest_not_found`. A chat vote or check has no
+reader, so it counts only on Everyone and Anyone with the link.
+
 Verification by `via: "chat"` needs `FUN_QUEST_VERIFY_VOTES` distinct chat checks (default 3); a Network moderator
 can verify directly with `via: "moderator"`. Verification always writes a local `fun_badges` row; it writes a
 `fun_quest_rewards` row for OpenCoins and settles it through the optional wallet adapter.
