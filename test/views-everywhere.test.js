@@ -7,6 +7,7 @@
  * carries neither, for anyone, its owner and staff included.
  */
 const assert = require('assert');
+const vm = require('vm');
 const { boot, check, done } = require('./helpers/boot');
 
 const cards = (html, cls) => [...String(html).matchAll(new RegExp(`<li class="${cls}[^"]*"[^>]*>[\\s\\S]*?</li>`, 'g'))].map((m) => m[0]);
@@ -19,6 +20,35 @@ function counted(card, ref, where) {
     assert.ok(card.startsWith('<li') && new RegExp(`^<li [^>]*data-ov-view="${ref}"`).test(card), `${where}: the card names ${ref}`);
     assert.ok(/<span class="fu-views" data-ov-view-count><\/span>/.test(card), `${where}: the card has its count place`);
 }
+/**
+ * Runs the shared kit this page loads (/shared/ov-views.js, the pinned openvibe-shared) against the page's own <main>
+ * and returns the events it would POST to Media when the page is left. The kit counts a page open from
+ * data-ov-view-open by itself; a pin without that handling sends nothing, however right the attribute is.
+ * Timers are only recorded, never run or waited for: pagehide flushes the queue at once.
+ */
+function opensSent(script, main) {
+    const attrs = {};
+    for (const m of String(main).matchAll(/([a-z-]+)="([^"]*)"/g)) attrs[m[1]] = m[2].replace(/&amp;/g, '&');
+    const el = { nodeType: 1, getAttribute: (n) => (n in attrs ? attrs[n] : null), matches: (sel) => sel === '[data-ov-view-open]', querySelector: () => null, querySelectorAll: () => [] };
+    const on = {};
+    const posts = [];
+    const document = {
+        readyState: 'complete', hidden: false, body: null, currentScript: null,
+        querySelectorAll: (sel) => (sel === '[data-ov-view-open]' && attrs['data-ov-view-open'] != null ? [el] : []),
+        getElementById: () => null, addEventListener() {}, removeEventListener() {},
+    };
+    const win = {
+        document, location: { hostname: 'openvibe.fun' }, navigator: {}, sessionStorage: { getItem: () => null, setItem() {} },
+        addEventListener: (type, fn) => { (on[type] = on[type] || []).push(fn); }, removeEventListener() {},
+        fetch: (url, opts) => { posts.push({ url, body: JSON.parse(opts.body) }); return Promise.resolve({ ok: true }); },
+        setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    };
+    vm.runInNewContext(script, { window: win, setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, setInterval: win.setInterval, clearInterval: win.clearInterval, Date, Math, JSON, Promise, Uint8Array, Map, Set, WeakMap });
+    for (const fn of on.pagehide || []) fn({ persisted: false });
+    return posts.filter((x) => x.url === 'https://openvibe.media/api/v1/views').flatMap((x) => x.body.events || []);
+}
+const opened = (events, ref) => events.filter((e) => e.how === 'open' && e.ref && `${e.ref.service}:${e.ref.kind}:${e.ref.id}` === ref);
+
 function notCounted(html, where) {
     assert.ok(!/data-ov-view/.test(html), `${where}: no ref, no count place, no open`);
 }
@@ -61,6 +91,18 @@ function notCounted(html, where) {
             const page = (await t.get(`/plans/${plan.slug}`)).text;
             assert.ok(mainOf(page).includes(` data-ov-view-open="${p}"`), `the page is opened as ${p}`);
             assert.ok(kickerOf(page).includes(`<span class="fu-views" data-ov-view-count="${p}"></span>`), 'its number stands in the top line');
+        });
+
+        await check('the shared kit this page loads really counts a quest or plan page opened, and nothing else', async () => {
+            const kit = await t.get('/shared/ov-views.js');
+            assert.strictEqual(kit.status, 200, 'the kit is served');
+            const qOpens = opensSent(kit.text, mainOf((await t.get(`/q/${pub.slug}`)).text));
+            assert.ok(opened(qOpens, q).length >= 1, `opening the quest page sends an open for ${q}: ${JSON.stringify(qOpens)}`);
+            assert.ok(qOpens.every((e) => e.ref.site === 'fun'), 'counted for the Fun site');
+            const pOpens = opensSent(kit.text, mainOf((await t.get(`/plans/${plan.slug}`)).text));
+            assert.ok(opened(pOpens, p).length >= 1, `opening the plan page sends an open for ${p}: ${JSON.stringify(pOpens)}`);
+            assert.deepStrictEqual(opensSent(kit.text, mainOf((await t.get('/quests')).text)), [], 'a list page is no open');
+            assert.deepStrictEqual(opensSent(kit.text, mainOf((await t.get(`/plans/${link.slug}`)).text)), [], 'a link-only plan page is no open');
         });
 
         await check('an unlisted suggestion, a not chosen one, a link-only plan and an only-me plan say nothing, to their owner and staff too', async () => {
