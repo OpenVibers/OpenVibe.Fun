@@ -124,7 +124,8 @@ function createApi(ctx) {
     });
 
     r.get('/quests/boards/:id', async (req, res) => {
-        const out = await store.boardPage(String(req.params.id || ''));
+        const subject = req.principal.kind === 'user' ? req.principal.subject : null;
+        const out = await store.boardPage(String(req.params.id || ''), { subject, staff: isStaff(req.principal) });
         if (!out) return problem(res, 404, 'fun.board_not_found', 'No such quest board.');
         return res.json(out);
     });
@@ -185,7 +186,7 @@ function createApi(ctx) {
         const board = await store.boardById(boardId);
         if (!board) return problem(res, 404, 'fun.board_not_found', 'No such quest board.');
         if (!isStaff(req.principal) && board.streamer_subject !== req.principal.subject) return problem(res, 403, 'fun.streamer_required', 'Only the streamer whose board this is can add an idea.');
-        const out0 = await store.boardPage(boardId);
+        const out0 = await store.boardPage(boardId, { subject: req.principal.subject, staff: isStaff(req.principal) });
         const remaining = ideas.forBoard({ accessibleOnly: Boolean(board.accessible_only), excludeTitles: (out0 ? out0.quests : []).map((q) => q.title) });
         const idea = remaining[0] || null;
         if (!idea) return problem(res, 409, 'fun.no_idea', 'There is no unused safe idea left for this board.');
@@ -237,8 +238,9 @@ function createApi(ctx) {
     });
 
     r.post('/quests/:slug/report', requirePerson, async (req, res) => {
-        const quest = await store.byQuestSlug(String(req.params.slug || ''));
-        if (!quest) return problem(res, 404, 'fun.quest_not_found', 'No such quest.');
+        const found = await store.questForReader(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
+        if (!found) return problem(res, 404, 'fun.quest_not_found', 'No such quest.');
+        const { quest } = found;
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await store.createReport({ targetKind: 'quest', targetId: quest.id, subject: req.principal.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
         if (!out.ok) return refuse(res, out);

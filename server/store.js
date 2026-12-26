@@ -167,6 +167,19 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return false;
     }
     /**
+     * The quest and its board by the quest's slug, or null for a reader who may not see it. Slugs come from titles, so
+     * a private quest's slug is easy to guess: its page, its report and the streamer's actions all answer "No such
+     * quest" to anyone who could not open its page, never "Only the streamer…" (which says it exists) or a success.
+     */
+    async function questForReader(slug, { subject = null, staff = false } = {}, t) {
+        const quest = await byQuestSlug(slug, t);
+        if (!quest) return null;
+        const board = await boardById(quest.board_id, t);
+        const owner = Boolean(subject && board && board.streamer_subject === subject);
+        if (!await readerMaySee('quest', quest.slug, quest.visibility, { subject, staff, owner })) return null;
+        return { quest, board, owner };
+    }
+    /**
      * The plan by its slug, or null for a reader who may not see it. Slugs come from titles, so a private plan's slug is
      * easy to guess: every write and lookup on a plan answers "No such plan" to anyone who could not open its page.
      */
@@ -237,10 +250,20 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return rows.map(wireBoard);
     }
 
-    async function boardPage(id) {
+    /**
+     * A board and the quests on it this reader may open. The board is a share link, so its list holds to the same rule
+     * as each quest's page: its streamer and staff see every suggestion; anyone else never sees the title or slug of an
+     * Only me quest (a passed-over suggestion, a staff takedown) or of Specific people they are not one of.
+     */
+    async function boardPage(id, { subject = null, staff = false } = {}) {
         const board = await boardById(id);
         if (!board) return null;
-        const rows = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
+        const all = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
+        const owner = Boolean(subject && board.streamer_subject === subject);
+        const rows = [];
+        for (const r of all) {
+            if (await readerMaySee('quest', r.slug, r.visibility, { subject, staff, owner })) rows.push(r);
+        }
         const counts = await voteCounts(rows.map((r) => r.id));
         return {
             board: wireBoard(board),
@@ -340,9 +363,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
 
     async function acceptQuest({ slug, subject, staff = false }) {
         return await s.tx(async (t) => {
-            const quest = await byQuestSlug(slug, t);
-            if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            const board = await boardById(quest.board_id, t);
+            const found = await questForReader(slug, { subject, staff }, t);
+            if (!found) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            const { quest, board } = found;
             if (!board) return refusal(404, 'fun.board_not_found', 'No such quest board.');
             if (!staff && board.streamer_subject !== subject) return refusal(403, 'fun.streamer_required', 'Only the streamer whose board this is can accept a quest.');
             if (quest.status === 'accepted' || quest.status === 'live' || quest.status === 'completed' || quest.status === 'verified') return { ok: true, quest: wireQuest(quest), unchanged: true };
@@ -368,9 +391,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     async function setQuestStatus({ slug, subject, staff = false, to }) {
         if (!['live', 'completed'].includes(to)) return refusal(400, 'fun.quest.invalid', 'to must be live or completed');
         return await s.tx(async (t) => {
-            const quest = await byQuestSlug(slug, t);
-            if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            const board = await boardById(quest.board_id, t);
+            const found = await questForReader(slug, { subject, staff }, t);
+            if (!found) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            const { quest, board } = found;
             if (!staff && (!board || board.streamer_subject !== subject)) return refusal(403, 'fun.streamer_required', 'Only the streamer can change a quest\'s state.');
             const from = to === 'live' ? ['accepted'] : ['live'];
             if (!from.includes(quest.status)) return refusal(409, 'fun.quest_state', `A quest must be ${from.join(' or ')} before it can be ${to}.`);
@@ -387,9 +410,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     async function verifyQuest({ slug, subject, staff = false, via = 'moderator' }) {
         if (!['chat', 'moderator'].includes(via)) return refusal(400, 'fun.quest.invalid', 'via must be chat or moderator', 'via');
         return await s.tx(async (t) => {
-            const quest = await byQuestSlug(slug, t);
-            if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            const board = await boardById(quest.board_id, t);
+            const found = await questForReader(slug, { subject, staff }, t);
+            if (!found) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            const { quest, board } = found;
             if (!staff && (!board || board.streamer_subject !== subject)) return refusal(403, 'fun.streamer_required', 'Only the streamer can verify this quest.');
             if (quest.status === 'verified') return { ok: true, quest: wireQuest(quest), unchanged: true };
             if (quest.status !== 'completed') return refusal(409, 'fun.quest_not_completed', 'The quest must be completed before it is verified.');
@@ -455,13 +478,11 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     }
 
     async function questForPage(slug, { subject = null, staff = false } = {}) {
-        const quest = await byQuestSlug(slug);
-        if (!quest) return null;
-        const board = await boardById(quest.board_id);
-        const isOwner = Boolean(subject && board && board.streamer_subject === subject);
         // Its audience (the share row, else the old column) decides: Only me is the owner's, Specific people is its
         // members', Everyone and Anyone with the link are readable by whoever has the address.
-        if (!await readerMaySee('quest', quest.slug, quest.visibility, { subject, staff, owner: isOwner })) return null;
+        const found = await questForReader(slug, { subject, staff });
+        if (!found) return null;
+        const { quest, board, owner: isOwner } = found;
         const counts = await countsForQuest(quest.id);
         const voted = subject ? Boolean(await db.maybe('SELECT 1 AS x FROM fun_quest_votes WHERE quest_id = $1 AND voter = $2', [quest.id, subject])) : false;
         return { quest: wireQuest(quest, { votes: counts.votes, checks: counts.checks, mine: isOwner, voted }), board: wireBoard(board) };
@@ -794,6 +815,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         syncPublication,
         wireBoard, wireQuest, wirePlan, wireOption, wireReport, wireReward,
         byQuestSlug, byQuestId, boardById, planBySlug, planForReader, planById, uniqueSlug,
+        questForReader,
         createBoard, boardForSubject, boardPage, openBoardsForChat, createSuggestion, questsForSubject,
         castQuestVote, recordQuestCheck, acceptQuest, setQuestStatus, verifyQuest, hideQuest, questForPage,
         listQuests, featuredQuests,

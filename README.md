@@ -122,7 +122,11 @@ streamer did not choose and `hidden` for a staff takedown. Before any suggestion
 checks it against a small, explainable list of dangerous, illegal, trespassing, harassment and adult patterns. The
 plan's own playful example ("get a stranger to beatbox") is allowed; "climb a bridge and jump off" is not. The
 streamer can make a board accessible-only and cap the number of suggestions. The public page carries a report form;
-staff see the open reports and can hide the quest.
+staff see the open reports and can hide the quest. A quest someone may not open (Only me, or Specific people
+they are not one of) is `404 fun.quest_not_found` ("No such quest.") to them on its page, its report and the
+accept/live/complete/verify actions alike, never a 403 that says it exists: its slug comes from its title. A board's
+list (its page, `GET /api/v1/quests/boards/:id` and the Markdown twin) leaves such a quest out for that reader; the
+streamer and staff see every suggestion.
 
 Chat voting is read-only. A timer reads one page of the public `GET /api/chat/channel/by-subject/<subject>/history` and
 applies at most one command per message id (`fun_chat_seen`):

@@ -131,6 +131,97 @@ const { boot, check, done } = require('./helpers/boot');
             assert.ok(list.json().reports.some((r) => r.target_slug === first.slug && r.kind === 'safety'));
         });
 
+        await check('a private quest\'s guessable slug tells a stranger nothing: report and the streamer actions are "No such quest"', async () => {
+            // A slug comes from the title, so "Only me" must hold for the report and the owner actions, not only the page
+            const b3 = await t.get('/api/v1/quests/boards', { as: ada, json: { live_username: 'ada', title: 'Private board' } });
+            assert.strictEqual(b3.status, 201, b3.text);
+            const mk = async (title) => {
+                const s = await t.get(`/api/v1/quests/boards/${b3.json().id}/suggest`, { as: kim, json: { title, brief: 'Somewhere quiet.' } });
+                assert.strictEqual(s.status, 201, s.text);
+                return s.json();
+            };
+            const kept = await mk('Secret picnic spot by the river');
+            const passed = await mk('Hidden mural behind the bakery');
+            assert.strictEqual((await t.get(`/api/v1/quests/${kept.slug}/accept`, { as: ada, json: {} })).status, 200);
+            assert.strictEqual(await t.ctx.s.db.value('SELECT visibility FROM fun_quests WHERE id = $1', [passed.id]), 'hidden', 'the one not chosen is Only me');
+            // The streamer sets the accepted one to Only me, as the share sheet does: the row and the column together
+            await t.ctx.s.db.exec("UPDATE fun_quests SET visibility = 'hidden' WHERE id = $1", [kept.id]);
+            await t.ctx.s.db.exec("UPDATE shares SET audience = 'private' WHERE service = 'fun' AND kind = 'quest' AND resource_id = $1", [kept.slug]);
+
+            const secret = (x) => !x.text.includes('Secret picnic') && !x.text.includes('Hidden mural');
+            const calls = [[kept, 'accept', {}], [kept, 'live', {}], [kept, 'complete', {}], [kept, 'verify', { via: 'chat' }], [kept, 'report', { kind: 'spam', reason: 'Just looking' }],
+                [passed, 'accept', {}], [passed, 'report', { kind: 'spam', reason: 'Just looking' }]];
+            for (const [q, route, body] of calls) {
+                const x = await t.get(`/api/v1/quests/${q.slug}/${route}`, { as: bo, json: body });
+                assert.strictEqual(x.status, 404, `${q.slug} ${route}: ${x.text}`);
+                assert.strictEqual(x.json().code, 'fun.quest_not_found', `${q.slug} ${route}`);
+                assert.strictEqual(x.json().detail, 'No such quest.', `${q.slug} ${route}`);
+                assert.ok(secret(x), `${route} shows nothing of it`);
+                const w = await t.get(`/q/${q.slug}/${route}`, { as: bo, form: { via: 'chat', kind: 'spam', reason: 'Just looking' } });
+                assert.strictEqual(w.status, 404, `page ${q.slug} ${route}: ${w.status}`);
+                assert.ok(secret(w), `page ${route} shows nothing of it`);
+            }
+            // Specific people the stranger is not one of: the same answer
+            await t.ctx.s.db.exec("UPDATE shares SET audience = 'people' WHERE service = 'fun' AND kind = 'quest' AND resource_id = $1", [kept.slug]);
+            const people = await t.get(`/api/v1/quests/${kept.slug}/report`, { as: bo, json: { kind: 'spam', reason: 'Just looking' } });
+            assert.strictEqual(people.status, 404, people.text);
+            assert.strictEqual(Number(await t.ctx.s.db.value('SELECT COUNT(*)::int FROM fun_reports WHERE target_id = ANY($1::text[])', [[kept.id, passed.id]])), 0, 'no report was filed');
+            assert.strictEqual(await t.ctx.s.db.value('SELECT status FROM fun_quests WHERE id = $1', [kept.id]), 'accepted', 'nothing moved it');
+
+            // Its streamer and staff still act on it
+            const live = await t.get(`/api/v1/quests/${kept.slug}/live`, { as: ada, json: {} });
+            assert.strictEqual(live.status, 200, live.text);
+            const staffReport = await t.get(`/api/v1/quests/${kept.slug}/report`, { as: mod, json: { kind: 'safety', reason: 'Checking the place' } });
+            assert.strictEqual(staffReport.status, 201, staffReport.text);
+            // A quest the stranger may read still gets the honest answer
+            await t.ctx.s.db.exec("UPDATE shares SET audience = 'link' WHERE service = 'fun' AND kind = 'quest' AND resource_id = $1", [kept.slug]);
+            await t.ctx.s.db.exec("UPDATE fun_quests SET visibility = 'unlisted' WHERE id = $1", [kept.id]);
+            const linked = await t.get(`/api/v1/quests/${kept.slug}/complete`, { as: bo, json: {} });
+            assert.strictEqual(linked.status, 403, linked.text);
+            assert.strictEqual(linked.json().code, 'fun.streamer_required');
+        });
+
+        await check('a board\'s list shows a stranger only the quests they may open; its streamer and staff see them all', async () => {
+            const b4 = await t.get('/api/v1/quests/boards', { as: ada, json: { live_username: 'ada', title: 'Listing board' } });
+            assert.strictEqual(b4.status, 201, b4.text);
+            const id = b4.json().id;
+            const mk = async (title) => {
+                const s = await t.get(`/api/v1/quests/boards/${id}/suggest`, { as: kim, json: { title, brief: 'Somewhere near.' } });
+                assert.strictEqual(s.status, 201, s.text);
+                return s.json();
+            };
+            const chosen = await mk('Find the quietest bookshop');
+            const passed = await mk('Count the red doors on Elm');
+            const people = await mk('Taste three kinds of bread');
+            assert.strictEqual((await t.get(`/api/v1/quests/${chosen.slug}/accept`, { as: ada, json: {} })).status, 200);
+            // The streamer shares one with Specific people (the row and the column together, as the share sheet does)
+            await t.ctx.s.db.exec("UPDATE shares SET audience = 'people' WHERE service = 'fun' AND kind = 'quest' AND resource_id = $1", [people.slug]);
+
+            const shows = (x, q) => x.text.includes(q.title) || x.text.includes(q.slug);
+            const strangers = async () => [
+                ['api signed out', await t.get(`/api/v1/quests/boards/${id}`)],
+                ['api stranger', await t.get(`/api/v1/quests/boards/${id}`, { as: bo })],
+                ['page signed out', await t.get(`/quests/boards/${id}`)],
+                ['page stranger', await t.get(`/quests/boards/${id}`, { as: bo })],
+                ['markdown twin', await t.get(`/quests/boards/${id}.md`)],
+            ];
+            for (const [who, x] of await strangers()) {
+                assert.strictEqual(x.status, 200, `${who}: ${x.status}`);
+                assert.ok(shows(x, chosen), `${who} sees the public quest`);
+                assert.ok(!shows(x, passed), `${who} never sees the passed-over (Only me) suggestion`);
+                assert.ok(!shows(x, people), `${who} never sees a Specific people quest they are not one of`);
+            }
+            const own = await t.get(`/api/v1/quests/boards/${id}`, { as: ada });
+            assert.deepStrictEqual(own.json().quests.map((q) => q.slug), [chosen.slug, passed.slug, people.slug], 'the streamer sees every suggestion');
+            const staffList = await t.get(`/api/v1/quests/boards/${id}`, { as: mod });
+            assert.strictEqual(staffList.json().quests.length, 3, 'staff see every suggestion');
+
+            // A staff takedown leaves the stranger's list too
+            assert.strictEqual((await t.get(`/api/v1/quests/${chosen.slug}/hide`, { as: mod, method: 'POST' })).status, 200);
+            for (const [who, x] of await strangers()) assert.ok(!shows(x, chosen), `${who} never sees a hidden quest`);
+            assert.strictEqual((await t.get(`/api/v1/quests/boards/${id}`, { as: ada })).json().quests.length, 3);
+        });
+
         await check('the quest page has the vote, the streamer actions, the report form and the overlay', async () => {
             const r = await t.get(`/q/${first.slug}`, { as: kim });
             assert.strictEqual(r.status, 200);

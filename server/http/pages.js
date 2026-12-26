@@ -149,7 +149,7 @@ function createPageRoutes(ctx) {
     });
 
     r.get('/quests/boards/:id', async (req, res) => {
-        const out = await store.boardPage(String(req.params.id || ''));
+        const out = await store.boardPage(String(req.params.id || ''), { subject: signedIn(req) ? req.viewer.subject : null, staff: staffViewer(req) });
         if (!out) return notFound(req, res);
         const mine = Boolean(signedIn(req) && out.board.streamer_subject === req.viewer.subject);
         const live = await liveOf(out.board.streamer_subject);
@@ -167,7 +167,7 @@ function createPageRoutes(ctx) {
             accessible: b.accessible === '1', source: 'suggestion',
         });
         if (!out.ok) {
-            const pageOut = await store.boardPage(String(req.params.id || ''));
+            const pageOut = await store.boardPage(String(req.params.id || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
             if (!pageOut) return notFound(req, res);
             return page(req, res, {
                 index: false, title: 'Suggest a challenge',
@@ -182,7 +182,7 @@ function createPageRoutes(ctx) {
         const rawBoard = await store.boardById(id);
         if (!rawBoard) return notFound(req, res);
         if (!staffViewer(req) && rawBoard.streamer_subject !== req.viewer.subject) return notFromHere(req, res);
-        const outPage = await store.boardPage(id);
+        const outPage = await store.boardPage(id, { subject: req.viewer.subject, staff: staffViewer(req) });
         const remaining = ideas.forBoard({ accessibleOnly: Boolean(rawBoard.accessible_only), excludeTitles: (outPage ? outPage.quests : []).map((q) => q.title) });
         if (!remaining.length) return res.redirect(303, `/quests/boards/${encodeURIComponent(id)}?saved=0`);
         const idea = remaining[0];
@@ -248,8 +248,9 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/q/:slug/report', guard, async (req, res) => {
-        const quest = await store.byQuestSlug(String(req.params.slug || ''));
-        if (!quest) return notFound(req, res);
+        const found = await store.questForReader(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
+        if (!found) return notFound(req, res);
+        const { quest } = found;
         const b = req.body || {};
         const out = await store.createReport({ targetKind: 'quest', targetId: quest.id, subject: req.viewer.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
         if (!out.ok) return renderQuest(req, res, { problem: out.message, status: out.status || 400 });
