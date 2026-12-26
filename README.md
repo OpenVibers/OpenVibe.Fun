@@ -204,6 +204,13 @@ for a signed-in person is `private, no-store`; a board share page is `no-store`.
 and the main session designs them. `robots.txt`, `sitemap.xml`, `llms.txt` and `llms-full.txt` list the public pages
 and every public quest/plan.
 
+**Views.** A public quest is `fun:quest:<id>` and a public plan `fun:plan:<id>` (the owner/type/id of its Search
+document) in OpenVibe.Media's view store, through `openvibe-shared/ov-views.js`; Fun keeps no counter of its own.
+Every card of one (home, `/quests`, `/plans`, `/live`, a board) carries `data-ov-view` and a `data-ov-view-count`
+place in its time/author line; its page has `data-ov-view-open` on `<main>` and the number in its top line.
+`viewRef()` in `server/views/index.js` is the one decision: an unlisted, private, hidden, rejected or cancelled item
+gets no ref and shows no number. Test: `views-everywhere`.
+
 ## Search
 
 Each public quest is one `search.index-document@1` (owner `fun`, type `quest`, page `/q/<slug>`); each public plan is
