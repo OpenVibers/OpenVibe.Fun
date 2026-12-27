@@ -167,6 +167,15 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return false;
     }
     /**
+     * A quest staff hid (status 'hidden') stays hidden from everyone but staff and its board's streamer, whatever its
+     * audience says later: the streamer's Share sheet can widen the audience again, never undo a takedown. The status,
+     * not the visibility, decides, because a suggestion that was not chosen is also kept with visibility 'hidden'.
+     */
+    async function questReadable(quest, { subject = null, staff = false, owner = false } = {}) {
+        if (quest.status === 'hidden' && !staff && !owner) return false;
+        return await readerMaySee('quest', quest.slug, quest.visibility, { subject, staff, owner });
+    }
+    /**
      * The quest and its board by the quest's slug, or null for a reader who may not see it. Slugs come from titles, so
      * a private quest's slug is easy to guess: its page, its report and the streamer's actions all answer "No such
      * quest" to anyone who could not open its page, never "Only the streamer…" (which says it exists) or a success.
@@ -176,7 +185,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         if (!quest) return null;
         const board = await boardById(quest.board_id, t);
         const owner = Boolean(subject && board && board.streamer_subject === subject);
-        if (!await readerMaySee('quest', quest.slug, quest.visibility, { subject, staff, owner })) return null;
+        if (!await questReadable(quest, { subject, staff, owner })) return null;
         return { quest, board, owner };
     }
     /**
@@ -253,7 +262,8 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     /**
      * A board and the quests on it this reader may open. The board is a share link, so its list holds to the same rule
      * as each quest's page: its streamer and staff see every suggestion; anyone else never sees the title or slug of an
-     * Only me quest (a passed-over suggestion, a staff takedown) or of Specific people they are not one of.
+     * Only me quest (a passed-over suggestion, a staff takedown), of a quest staff hid, or of Specific people they are
+     * not one of.
      */
     async function boardPage(id, { subject = null, staff = false } = {}) {
         const board = await boardById(id);
@@ -262,7 +272,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         const owner = Boolean(subject && board.streamer_subject === subject);
         const rows = [];
         for (const r of all) {
-            if (await readerMaySee('quest', r.slug, r.visibility, { subject, staff, owner })) rows.push(r);
+            if (await questReadable(r, { subject, staff, owner })) rows.push(r);
         }
         const counts = await voteCounts(rows.map((r) => r.id));
         return {
@@ -469,7 +479,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
             if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            if (quest.visibility === 'hidden') return { ok: true, quest: wireQuest(quest), unchanged: true };
+            // Only a takedown is "already done": a quest that is Only me or was not chosen is kept with visibility
+            // 'hidden' too, and must still be marked hidden, or a later Share change would show it again.
+            if (quest.status === 'hidden') return { ok: true, quest: wireQuest(quest), unchanged: true };
             const updated = await t.maybe("UPDATE fun_quests SET visibility = 'hidden', status = 'hidden', revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING *", [quest.id]);
             if (sharing) await sharing.setSystemAudience('quest', quest.slug, 'hidden', t);
             await search.sync(t, 'quest', wireQuest(updated));
