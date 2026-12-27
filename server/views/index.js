@@ -261,7 +261,7 @@ function board({ board: b, quests: list = [], live = null, signedIn = false, min
     return `<div class="fu-wrap" id="fu-board" data-board="${esc(b.id)}">
 <header class="fu-page-h"><p class="fu-kicker">Quest board ${mine || staff ? '· yours' : ''}</p><h1>${esc(b.title)}</h1>
 <p class="fu-lede">${byline ? `${esc(byline)} on OpenVibe.Live` : 'OpenVibe.Live'}${b.city ? ` · ${esc(b.city)}` : ''} · ${b.accessible_only ? 'accessible activities only · ' : ''}closes ${when(b.closes_at)}. ${owner?.live ? '<strong>Live now.</strong>' : ''}</p>
-<div class="fu-actions"><a class="fu-btn" href="${esc(watchUrl)}" rel="noopener">Watch${owner?.username ? ` @${esc(owner.username)}` : ' on Live'}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
+<div class="fu-actions"><a class="fu-btn" href="${esc(watchUrl)}" rel="noopener">Watch${owner?.username ? ` @${esc(byline)}` : ' on Live'}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
 ${flash ? `<p class="fu-note" role="status">${esc(flash)}</p>` : ''}
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
 ${b.status === 'open' && signedIn ? `<section class="fu-section" id="fu-suggest" aria-labelledby="fu-suggest-h"><h2 id="fu-suggest-h">Suggest a challenge</h2>
@@ -290,12 +290,13 @@ ${(mine || staff) && q.status === 'suggested' ? `<form method="post" action="/qu
 
 function quest({ q, board: b, live = null, signedIn = false, voted = false, mine = false, staff = false, flash = null, problem = null, verifyVotes = 3 } = {}) {
     const owner = mine || staff;
+    const displayName = b?.streamer_subject && live?.found && live.subject === b.streamer_subject ? live.display_name : null;
     return `<div class="fu-wrap" id="fu-quest" data-quest="${esc(q.slug)}">
 <article class="fu-quest-detail">
 <header class="fu-page-h"><p class="fu-kicker">${categoryLabel(q.category)} · ${statusBadge(q.status)}${mine ? ' · your quest' : ''}${viewCount(viewRef('quest', q), true)}</p><h1>${esc(q.title)}</h1>
 ${mine ? `<p><button type="button" class="fu-btn fu-btn-quiet" data-ov-share-sheet data-kind="quest" data-id="${esc(q.slug)}" data-title="${esc(q.title)}">Share</button></p>` : ''}
 <p class="fu-lede">${esc(q.brief)}</p>
-<dl class="fu-facts"><div><dt>Votes</dt><dd><strong id="fu-quest-votes">${Number(q.votes) || 0}</strong></dd></div><div><dt>Verification checks</dt><dd id="fu-quest-checks">${Number(q.checks) || 0}</dd></div><div><dt>On Live</dt><dd>${q.streamer_username && q.stream_url ? `<a href="${esc(q.stream_url)}" rel="noopener">@${esc(q.streamer_username)}</a>${live && live.live ? ' · live now' : ''}` : '—'}</dd></div><div><dt>Badge</dt><dd>${q.reward_badge ? esc(q.reward_badge) : 'paid on verification'}</dd></div></dl>
+<dl class="fu-facts"><div><dt>Votes</dt><dd><strong id="fu-quest-votes">${Number(q.votes) || 0}</strong></dd></div><div><dt>Verification checks</dt><dd id="fu-quest-checks">${Number(q.checks) || 0}</dd></div><div><dt>On Live</dt><dd>${q.streamer_username && q.stream_url ? `<a href="${esc(q.stream_url)}" rel="noopener">@${esc(displayName || q.streamer_username)}</a>${live && live.live ? ' · live now' : ''}` : '—'}</dd></div><div><dt>Badge</dt><dd>${q.reward_badge ? esc(q.reward_badge) : 'paid on verification'}</dd></div></dl>
 ${q.place_name ? `<p class="fu-muted">Place: ${esc(q.place_name)}${q.city ? `, ${esc(q.city)}` : ''}${q.accessible ? ' · accessible' : ''}</p>` : ''}</header>
 ${flash ? `<p class="fu-note" role="status">${esc(flash)}</p>` : ''}
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}

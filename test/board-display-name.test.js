@@ -32,7 +32,7 @@ const { createUpstreams } = require('../server/upstreams');
             const page = await t.get(path);
             assert.equal(page.status, 200);
             assert.match(page.text, /AdA on OpenVibe\.Live/);
-            const watch = page.text.match(/href="([^"]+)" rel="noopener">Watch @ada<\/a>/);
+            const watch = page.text.match(/href="([^"]+)" rel="noopener">Watch @AdA<\/a>/);
             assert.ok(watch);
             assert.equal(watch[1], watchUrl);
             const api = await t.get('/api/v1' + path);
