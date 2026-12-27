@@ -32,7 +32,7 @@ const { createUpstreams } = require('../server/upstreams');
             const page = await t.get(path);
             assert.equal(page.status, 200);
             assert.match(page.text, /AdA on OpenVibe\.Live/);
-            const watch = page.text.match(/href="([^"]+)" rel="noopener">Watch @ada<\/a>/);
+            const watch = page.text.match(/href="([^"]+)" rel="noopener">Watch @AdA<\/a>/);
             assert.ok(watch);
             assert.equal(watch[1], watchUrl);
             const api = await t.get('/api/v1' + path);
@@ -75,6 +75,46 @@ const { createUpstreams } = require('../server/upstreams');
             assert.equal(page.status, 200);
             assert.doesNotMatch(page.text, /ada on OpenVibe\.Live/i);
             assert.ok(page.text.includes(watchUrl));
+        });
+
+        // The quest page credits the same owner as its board: a blank display name falls back to the saved handle.
+        const suggested = await t.get('/api/v1' + path + '/suggest', { as: bo, json: { title: 'Draw the bridge' } });
+        assert.equal(suggested.status, 201, suggested.text);
+        const questPath = '/q/' + suggested.json().slug;
+        assert.equal((await t.get('/api/v1/quests/' + suggested.json().slug + '/accept', { as: ada, json: {} })).status, 200);
+        const onLive = (text) => {
+            const m = text.match(/<dt>On Live<\/dt><dd><a href="([^"]+)" rel="noopener">@([^<]*)<\/a>/);
+            assert.ok(m, 'the quest names its streamer');
+            return { href: m[1], label: m[2] };
+        };
+
+        await check('quest-blank-display-falls-back', async () => {
+            for (const display_name of [' ', '   ', '\t\n', '']) {
+                liveChannel({ display_name });
+                for (const target of [questPath, questPath + '.md']) {
+                    const page = await t.get(target);
+                    assert.equal(page.status, 200);
+                    if (target.endsWith('.md')) assert.ok(page.text.includes(`On Live: [@ada](${watchUrl})`), 'the Markdown twin renders the same byline');
+                    else assert.deepEqual(onLive(page.text), { href: watchUrl, label: 'ada' });
+                }
+            }
+            liveChannel({ display_name: '  AdA  ' });
+            assert.deepEqual(onLive((await t.get(questPath)).text), { href: watchUrl, label: 'AdA' });
+            liveChannel({});
+            assert.deepEqual(onLive((await t.get(questPath)).text), { href: watchUrl, label: 'AdA' });
+            liveChannel({ display_name: '<Ada & Bo>' });
+            const escaped = (await t.get(questPath)).text;
+            assert.ok(escaped.includes('@&lt;Ada &amp; Bo&gt;</a>'));
+            assert.ok(!escaped.includes('<Ada & Bo>'));
+            for (const subject_id of [bo.subject, null, undefined]) {
+                liveChannel({ subject_id, display_name: 'WrongUser' });
+                const page = await t.get(questPath);
+                assert.equal(page.status, 200);
+                assert.doesNotMatch(page.text, /WrongUser/);
+                assert.deepEqual(onLive(page.text), { href: watchUrl, label: 'ada' });
+            }
+            t.ctx.upstreams.liveChannel = async () => { throw new Error('Live unavailable'); };
+            assert.deepEqual(onLive((await t.get(questPath)).text), { href: watchUrl, label: 'ada' });
         });
 
         await check('deletion suppresses a previously verified name, even on a warm Live read', async () => {
