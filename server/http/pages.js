@@ -166,16 +166,19 @@ function createPageRoutes(ctx) {
             title: b.title, brief: b.brief, category: b.category, placeName: b.place_name,
             accessible: b.accessible === '1', source: 'suggestion',
         });
-        if (!out.ok) {
-            const pageOut = await store.boardPage(String(req.params.id || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
-            if (!pageOut) return notFound(req, res);
-            return page(req, res, {
-                index: false, title: 'Suggest a challenge',
-                body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.streamer_subject), signedIn: true, mine: pageOut.board.streamer_subject === req.viewer.subject, staff: staffViewer(req), problem: out.message })),
-            }, out.status || 400);
-        }
+        if (!out.ok) return boardProblem(req, res, { title: 'Suggest a challenge', problem: out.message, status: out.status || 400 });
         return res.redirect(303, `/quests/boards/${encodeURIComponent(out.quest.board_id)}?saved=1`);
     });
+
+    // The board again, with the reason a suggestion or a dealt idea was not added.
+    async function boardProblem(req, res, { title, problem, status }) {
+        const pageOut = await store.boardPage(String(req.params.id || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
+        if (!pageOut) return notFound(req, res);
+        return page(req, res, {
+            index: false, title,
+            body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.streamer_subject), signedIn: true, mine: pageOut.board.streamer_subject === req.viewer.subject, staff: staffViewer(req), problem })),
+        }, status);
+    }
 
     r.post('/quests/boards/:id/idea', guard, async (req, res) => {
         const id = String(req.params.id || '');
@@ -184,9 +187,10 @@ function createPageRoutes(ctx) {
         if (!staffViewer(req) && rawBoard.streamer_subject !== req.viewer.subject) return notFromHere(req, res);
         const outPage = await store.boardPage(id, { subject: req.viewer.subject, staff: staffViewer(req) });
         const remaining = ideas.forBoard({ accessibleOnly: Boolean(rawBoard.accessible_only), excludeTitles: (outPage ? outPage.quests : []).map((q) => q.title) });
-        if (!remaining.length) return res.redirect(303, `/quests/boards/${encodeURIComponent(id)}?saved=0`);
+        if (!remaining.length) return boardProblem(req, res, { title: 'Deal a safe idea', problem: 'There is no unused safe idea left for this board.', status: 409 });
         const idea = remaining[0];
-        await store.createSuggestion({ boardId: id, subject: req.viewer.subject, title: idea.title, brief: idea.brief, category: idea.category, accessible: Boolean(idea.accessible), source: 'idea' });
+        const out = await store.createSuggestion({ boardId: id, subject: req.viewer.subject, title: idea.title, brief: idea.brief, category: idea.category, accessible: Boolean(idea.accessible), source: 'idea' });
+        if (!out.ok) return boardProblem(req, res, { title: 'Deal a safe idea', problem: out.message, status: out.status || 400 });
         return res.redirect(303, `/quests/boards/${encodeURIComponent(id)}?saved=1`);
     });
 
