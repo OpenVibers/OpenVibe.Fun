@@ -290,7 +290,8 @@ ${(mine || staff) && q.status === 'suggested' ? `<form method="post" action="/qu
 
 function quest({ q, board: b, live = null, signedIn = false, voted = false, mine = false, staff = false, flash = null, problem = null, verifyVotes = 3 } = {}) {
     const owner = mine || staff;
-    const displayName = b?.streamer_subject && live?.found && live.subject === b.streamer_subject ? live.display_name : null;
+    // Only a reply for the board's own subject may rename the byline, and a blank name never does: the saved handle stays.
+    const displayName = b?.streamer_subject && live?.found && live.subject === b.streamer_subject ? live.display_name?.trim() : null;
     return `<div class="fu-wrap" id="fu-quest" data-quest="${esc(q.slug)}">
 <article class="fu-quest-detail">
 <header class="fu-page-h"><p class="fu-kicker">${categoryLabel(q.category)} · ${statusBadge(q.status)}${mine ? ' · your quest' : ''}${viewCount(viewRef('quest', q), true)}</p><h1>${esc(q.title)}</h1>
