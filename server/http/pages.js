@@ -149,7 +149,7 @@ function createPageRoutes(ctx) {
     });
 
     r.get('/quests/boards/:id', async (req, res) => {
-        const out = await store.boardPage(String(req.params.id || ''));
+        const out = await store.boardPage(String(req.params.id || ''), { subject: signedIn(req) ? req.viewer.subject : null, staff: staffViewer(req) });
         if (!out) return notFound(req, res);
         const mine = Boolean(signedIn(req) && out.board.streamer_subject === req.viewer.subject);
         const live = await liveOf(out.board.streamer_subject);
@@ -166,27 +166,31 @@ function createPageRoutes(ctx) {
             title: b.title, brief: b.brief, category: b.category, placeName: b.place_name,
             accessible: b.accessible === '1', source: 'suggestion',
         });
-        if (!out.ok) {
-            const pageOut = await store.boardPage(String(req.params.id || ''));
-            if (!pageOut) return notFound(req, res);
-            return page(req, res, {
-                index: false, title: 'Suggest a challenge',
-                body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.streamer_subject), signedIn: true, mine: pageOut.board.streamer_subject === req.viewer.subject, staff: staffViewer(req), problem: out.message })),
-            }, out.status || 400);
-        }
+        if (!out.ok) return boardProblem(req, res, { title: 'Suggest a challenge', problem: out.message, status: out.status || 400 });
         return res.redirect(303, `/quests/boards/${encodeURIComponent(out.quest.board_id)}?saved=1`);
     });
+
+    // The board again, with the reason a suggestion or a dealt idea was not added.
+    async function boardProblem(req, res, { title, problem, status }) {
+        const pageOut = await store.boardPage(String(req.params.id || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
+        if (!pageOut) return notFound(req, res);
+        return page(req, res, {
+            index: false, title,
+            body: raw(views.board({ board: pageOut.board, quests: pageOut.quests, live: await liveOf(pageOut.board.streamer_subject), signedIn: true, mine: pageOut.board.streamer_subject === req.viewer.subject, staff: staffViewer(req), problem })),
+        }, status);
+    }
 
     r.post('/quests/boards/:id/idea', guard, async (req, res) => {
         const id = String(req.params.id || '');
         const rawBoard = await store.boardById(id);
         if (!rawBoard) return notFound(req, res);
         if (!staffViewer(req) && rawBoard.streamer_subject !== req.viewer.subject) return notFromHere(req, res);
-        const outPage = await store.boardPage(id);
+        const outPage = await store.boardPage(id, { subject: req.viewer.subject, staff: staffViewer(req) });
         const remaining = ideas.forBoard({ accessibleOnly: Boolean(rawBoard.accessible_only), excludeTitles: (outPage ? outPage.quests : []).map((q) => q.title) });
-        if (!remaining.length) return res.redirect(303, `/quests/boards/${encodeURIComponent(id)}?saved=0`);
+        if (!remaining.length) return boardProblem(req, res, { title: 'Deal a safe idea', problem: 'There is no unused safe idea left for this board.', status: 409 });
         const idea = remaining[0];
-        await store.createSuggestion({ boardId: id, subject: req.viewer.subject, title: idea.title, brief: idea.brief, category: idea.category, accessible: Boolean(idea.accessible), source: 'idea' });
+        const out = await store.createSuggestion({ boardId: id, subject: req.viewer.subject, title: idea.title, brief: idea.brief, category: idea.category, accessible: Boolean(idea.accessible), source: 'idea' });
+        if (!out.ok) return boardProblem(req, res, { title: 'Deal a safe idea', problem: out.message, status: out.status || 400 });
         return res.redirect(303, `/quests/boards/${encodeURIComponent(id)}?saved=1`);
     });
 
@@ -206,7 +210,7 @@ function createPageRoutes(ctx) {
         const live = await liveOf(out.board?.streamer_subject);
         return page(req, res, {
             index: out.quest.visibility === 'public', agentLayer: out.quest.visibility === 'public', cache: out.quest.visibility === 'public' ? PUBLIC_CACHE : null, head: SHARE_HEAD,
-            title: out.quest.title,
+            title: out.quest.title, viewOpen: views.viewRef('quest', out.quest),
             description: out.quest.brief.slice(0, 160),
             jsonLd: out.quest.visibility === 'public' ? [seo.jsonLd.webPage({ name: out.quest.title, url: `${base()}/q/${out.quest.slug}`, description: out.quest.brief.slice(0, 160), siteUrl: base() })] : [],
             body: raw(views.quest({ q: out.quest, board: out.board, live, signedIn: Boolean(signedIn(req)), voted: out.quest.voted, mine: out.quest.mine, staff: staffViewer(req), flash, problem, verifyVotes: config.quests.verifyVotes })),
@@ -248,8 +252,9 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/q/:slug/report', guard, async (req, res) => {
-        const quest = await store.byQuestSlug(String(req.params.slug || ''));
-        if (!quest) return notFound(req, res);
+        const found = await store.questForReader(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
+        if (!found) return notFound(req, res);
+        const { quest } = found;
         const b = req.body || {};
         const out = await store.createReport({ targetKind: 'quest', targetId: quest.id, subject: req.viewer.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
         if (!out.ok) return renderQuest(req, res, { problem: out.message, status: out.status || 400 });
@@ -330,10 +335,10 @@ function createPageRoutes(ctx) {
         }
         return page(req, res, {
             index: out.plan.visibility === 'public', agentLayer: out.plan.visibility === 'public', cache: out.plan.visibility === 'public' ? PUBLIC_CACHE : null, head: SHARE_HEAD,
-            title: out.plan.title,
+            title: out.plan.title, viewOpen: views.viewRef('plan', out.plan),
             description: (out.plan.summary || 'A group plan on OpenVibe.Fun').slice(0, 160),
             jsonLd: out.plan.visibility === 'public' ? [seo.jsonLd.webPage({ name: out.plan.title, url: `${base()}/plans/${out.plan.slug}`, description: (out.plan.summary || 'A group plan on OpenVibe.Fun').slice(0, 160), siteUrl: base() })] : [],
-            body: raw(views.plan({ p: out.plan, options: out.options, winner: out.winner, signedIn: Boolean(signedIn(req)), mine: out.isOwner, staff: staffViewer(req), flash, problem, myOptionId: out.plan.my_option_id, totalVotes: out.plan.total_votes, now: s.now(), base: base() })),
+            body: raw(views.plan({ p: out.plan, options: out.options, winner: out.winner, today: out.today, signedIn: Boolean(signedIn(req)), mine: out.isOwner, staff: staffViewer(req), flash, problem, myOptionId: out.plan.my_option_id, totalVotes: out.plan.total_votes, now: s.now(), base: base() })),
         }, status);
     }
     r.get('/plans/:slug', (req, res) => renderPlan(req, res, { flash: req.query.reported === '1' ? 'Thank you. Staff will look at the report.' : req.query.decided === '1' ? 'The winner is chosen.' : null }));
@@ -362,14 +367,16 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/plans/:slug/today', guard, async (req, res) => {
-        const out = await store.planForToday(String(req.params.slug || ''));
+        const out = await store.planForToday(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
         if (!out) return notFound(req, res);
         if (out.error === 'not_decided') return renderPlan(req, res, { problem: 'Decide the plan before adding it to Today.', status: 409 });
+        if (out.error === 'audience_unknown') return renderPlan(req, res, { problem: 'Who can see this plan could not be checked just now, so nothing was sent to OpenVibe.Today. Try again in a moment.', status: 503 });
+        if (out.error === 'not_public') return renderPlan(req, res, { problem: 'Only a public plan can go on OpenVibe.Today: a Today event is seen by others. Use Remind me for a reminder only you get.', status: 409 });
         if (!out.winner) return renderPlan(req, res, { problem: 'This plan has no chosen option.', status: 409 });
         if (new Date(out.plan.starts_at).getTime() < Date.now() + 5 * 60_000) return renderPlan(req, res, { problem: 'The plan starts too soon to add it to Today.', status: 409 });
         if (!req.viewer.token) return renderPlan(req, res, { problem: 'Sign in again to add the plan to Today.', status: 401 });
         try {
-            const created = await upstreams.todayCreate({ token: req.viewer.token, body: planEvent(config, out.plan, out.winner), idempotencyKey: `fun-plan-${out.plan.id}` });
+            const created = await upstreams.todayCreate({ token: req.viewer.token, body: planEvent(config, out.plan, out.winner, { audience: out.audience }), idempotencyKey: `fun-plan-${out.plan.id}` });
             return res.redirect(303, created.url);
         } catch (err) {
             return renderPlan(req, res, { problem: err.message || 'OpenVibe.Today did not answer.', status: err.status || 502 });
@@ -384,7 +391,7 @@ function createPageRoutes(ctx) {
     });
 
     r.post('/plans/:slug/report', guard, async (req, res) => {
-        const plan = await store.planBySlug(String(req.params.slug || ''));
+        const plan = await store.planForReader(String(req.params.slug || ''), { subject: req.viewer.subject, staff: staffViewer(req) });
         if (!plan) return notFound(req, res);
         const b = req.body || {};
         const out = await store.createReport({ targetKind: 'plan', targetId: plan.id, subject: req.viewer.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });

@@ -120,6 +120,12 @@ html.ov-motion .fu-flip-card { animation: fu-flip .8s cubic-bezier(.2,.7,.2,1) .
 .fu-quest-meta, .fu-quest-foot, .fu-plan-meta, .fu-plan-foot, .fu-place-addr, .fu-place-type, .fu-event-meta, .fu-event-type, .fu-option-meta, .fu-hours { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .82rem; color: var(--text-muted, #7386a3); }
 .fu-quest-detail, .fu-plan-detail, .fu-quest-body, .fu-place-body, .fu-event-body, .fu-option-body { display: grid; gap: 4px; min-width: 0; color: var(--text-secondary, #96a7c2); line-height: 1.5; }
 .fu-quest-facts, .fu-place-facts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; font-size: .82rem; }
+/* Views (12-25): the shared eye and number sit in the line beside the time and the author, in its size and colour; until
+   ov-views.js fills one (or when no number could be read) it takes no room and leaves no dot. */
+.fu-views:empty { display: none; }
+.fu-views::before { content: '·'; content: '·' / ''; }
+.fu-kicker .fu-views { margin-left: .35em; }
+.fu-quest-facts .fu-views { margin-left: -4px; }
 .fu-place-links, .fu-event-links { display: flex; flex-wrap: wrap; gap: 10px; font-size: .86rem; font-weight: 700; }
 .fu-winner { border-color: var(--room-accent) !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--room-accent) 16%, transparent); }
 .fu-votes { display: flex; align-items: center; gap: 8px; font-size: .84rem; color: var(--text-muted, #7386a3); }

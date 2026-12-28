@@ -21,6 +21,7 @@
 const { esc } = require('../render/html');
 const sc = require('openvibe-shared/showcase');
 const { remindLink } = require('./remind');
+const { PUBLIC_QUEST_STATUSES } = require('../store');
 
 const STATUS_LABEL = { suggested: 'Suggested', accepted: 'Accepted', live: 'Live now', completed: 'Completed', verified: 'Verified', rejected: 'Not chosen', hidden: 'Hidden', voting: 'Voting', decided: 'Decided', cancelled: 'Cancelled' };
 const CATEGORY_LABEL = { near_me: 'Near me', outside: 'Outside', brainy: 'Brainy', silly: 'Silly', chill: 'Chill' };
@@ -34,16 +35,34 @@ const fetched = (iso) => (iso ? `<time datetime="${esc(iso)}">${when(iso)}</time
 const pct = (n, total) => (total ? Math.round((Number(n) / Number(total)) * 100) : 0);
 const safeHttp = (v) => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : null);
 
+/**
+ * Views (the owner, 12-25: "add the views feature to everything else"): the one name OpenVibe.Media counts a quest or
+ * a plan by, the owner/type/id of its Search document (server/search.js), so another site showing it names the same
+ * item. '' for anything not public: an unlisted, private, hidden, rejected or cancelled one is counted for nobody and
+ * shows no number. The shared kit (ov-views.js, loaded by the navbar) does the counting and draws the eye and number.
+ */
+function viewRef(kind, item) {
+    if (!item || item.visibility !== 'public' || !item.id) return '';
+    if (kind === 'quest') return PUBLIC_QUEST_STATUSES.includes(item.status) ? `fun:quest:${item.id}` : '';
+    if (kind === 'plan') return item.status === 'voting' || item.status === 'decided' ? `fun:plan:${item.id}` : '';
+    return '';
+}
+/** A card's ref; its impression counts once it is on screen for a second. */
+const viewAttr = (ref) => (ref ? ` data-ov-view="${esc(ref)}"` : '');
+/** The place the eye and the number go: inside a card it is the card's; with `own` it names the item itself (a page). */
+const viewCount = (ref, own = false) => (ref ? `<span class="fu-views" data-ov-view-count${own ? `="${esc(ref)}"` : ''}></span>` : '');
+
 function empty(text, href = '/guide', label = 'Open the guide') {
     return `<div class="fu-empty"><p>${esc(text)}</p><a class="fu-btn fu-btn-quiet" href="${esc(href)}">${esc(label)}</a></div>`;
 }
 
 function questCard(q) {
-    return `<li class="fu-quest-card" data-quest="${esc(q.slug)}">
+    const ref = viewRef('quest', q);
+    return `<li class="fu-quest-card" data-quest="${esc(q.slug)}"${viewAttr(ref)}>
 <a class="fu-quest-link" href="/q/${esc(q.slug)}">
 <span class="fu-quest-title">${esc(q.title)}</span>
 <span class="fu-quest-meta">${statusBadge(q.status)} · ${categoryLabel(q.category)}${q.accessible ? ' · <span class="fu-accessible">Accessible</span>' : ''}</span>
-<span class="fu-quest-facts">${q.votes == null ? '' : `<strong class="fu-votes">${Number(q.votes)}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'} · `}${q.streamer_username ? `@${esc(q.streamer_username)} on Live` : ''}${q.city ? ` · ${esc(q.city)}` : ''}</span>
+<span class="fu-quest-facts">${q.votes == null ? '' : `<strong class="fu-votes">${Number(q.votes)}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'} · `}${q.streamer_username ? `@${esc(q.streamer_username)} on Live` : ''}${q.city ? ` · ${esc(q.city)}` : ''}${viewCount(ref)}</span>
 </a></li>`;
 }
 
@@ -51,11 +70,12 @@ function planCard(p, { now = Date.now(), base = '' } = {}) {
     // "Remind me" for the moment the plan starts (plan L48 R3): a quiet link in the card's own line, only when the
     // start is still ahead.
     const remind = remindLink(p, { now, url: base ? `${base}/plans/${encodeURIComponent(p.slug)}` : '' });
-    return `<li class="fu-plan-card" data-plan="${esc(p.slug)}">
+    const ref = viewRef('plan', p);
+    return `<li class="fu-plan-card" data-plan="${esc(p.slug)}"${viewAttr(ref)}>
 <a class="fu-plan-link" href="/plans/${esc(p.slug)}">
 <span class="fu-plan-title">${esc(p.title)}</span>
 </a>
-<span class="fu-plan-meta">${statusBadge(p.status)} · ${when(p.starts_at)}${p.city ? ` · ${esc(p.city)}` : ''}${remind ? ` · ${remind}` : ''}</span>
+<span class="fu-plan-meta">${statusBadge(p.status)} · ${when(p.starts_at)}${p.city ? ` · ${esc(p.city)}` : ''}${viewCount(ref)}${remind ? ` · ${remind}` : ''}</span>
 </li>`;
 }
 
@@ -241,7 +261,7 @@ function board({ board: b, quests: list = [], live = null, signedIn = false, min
     return `<div class="fu-wrap" id="fu-board" data-board="${esc(b.id)}">
 <header class="fu-page-h"><p class="fu-kicker">Quest board ${mine || staff ? '· yours' : ''}</p><h1>${esc(b.title)}</h1>
 <p class="fu-lede">${byline ? `${esc(byline)} on OpenVibe.Live` : 'OpenVibe.Live'}${b.city ? ` · ${esc(b.city)}` : ''} · ${b.accessible_only ? 'accessible activities only · ' : ''}closes ${when(b.closes_at)}. ${owner?.live ? '<strong>Live now.</strong>' : ''}</p>
-<div class="fu-actions"><a class="fu-btn" href="${esc(watchUrl)}" rel="noopener">Watch${owner?.username ? ` @${esc(owner.username)}` : ' on Live'}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
+<div class="fu-actions"><a class="fu-btn" href="${esc(watchUrl)}" rel="noopener">Watch${owner?.username ? ` @${esc(byline)}` : ' on Live'}</a>${mine || staff ? `<a class="fu-btn fu-btn-quiet" href="/live">Your boards</a>` : ''}</div></header>
 ${flash ? `<p class="fu-note" role="status">${esc(flash)}</p>` : ''}
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
 ${b.status === 'open' && signedIn ? `<section class="fu-section" id="fu-suggest" aria-labelledby="fu-suggest-h"><h2 id="fu-suggest-h">Suggest a challenge</h2>
@@ -256,12 +276,12 @@ ${b.status === 'open' && signedIn ? `<section class="fu-section" id="fu-suggest"
 </form></section>` : ''}
 ${mine || staff ? `<section class="fu-section" id="fu-deal"><form method="post" action="/quests/boards/${esc(b.id)}/idea" class="fu-inline"><button class="fu-btn fu-btn-quiet" type="submit">Deal a safe idea</button><span class="fu-fine">from the curated deck; no AI call</span></form></section>` : ''}
 <section class="fu-section" id="fu-board-quests" aria-labelledby="fu-board-quests-h"><div class="fu-head-row"><h2 id="fu-board-quests-h">Suggestions</h2><span class="fu-count">${list.length} of ${b.max_suggestions}</span></div>
-${list.length ? `<ol class="fu-quests">${list.map((q) => `<li class="fu-quest-card${q.status === 'accepted' ? ' is-accepted' : ''}" data-quest="${esc(q.slug)}">
+${list.length ? `<ol class="fu-quests">${list.map((q) => `<li class="fu-quest-card${q.status === 'accepted' ? ' is-accepted' : ''}" data-quest="${esc(q.slug)}"${viewAttr(viewRef('quest', q))}>
 <div class="fu-quest-body"><a class="fu-quest-title" href="/q/${esc(q.slug)}">${esc(q.title)}</a>
-<span class="fu-quest-meta">${statusBadge(q.status)} · ${categoryLabel(q.category)} · <strong>${Number(q.votes) || 0}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'}${q.accessible ? ' · accessible' : ''}</span>
+<span class="fu-quest-meta">${statusBadge(q.status)} · ${categoryLabel(q.category)} · <strong>${Number(q.votes) || 0}</strong> ${Number(q.votes) === 1 ? 'vote' : 'votes'}${q.accessible ? ' · accessible' : ''}${viewCount(viewRef('quest', q))}</span>
 ${q.status === 'accepted' ? '<p class="fu-fine">This is the quest. It is public and on the Search feed.</p>' : ''}</div>
-${signedIn && q.status === 'suggested' ? `<form method="post" action="/quests/${esc(q.slug)}/vote" class="fu-inline"><button class="fu-btn fu-btn-small" type="submit">Vote</button></form>` : ''}
-${(mine || staff) && q.status === 'suggested' ? `<form method="post" action="/quests/${esc(q.slug)}/accept" class="fu-inline"><button class="fu-btn fu-btn-small fu-btn-quiet" type="submit">Accept this one</button></form>` : ''}
+${signedIn && q.status === 'suggested' ? `<form method="post" action="/q/${esc(q.slug)}/vote" class="fu-inline"><button class="fu-btn fu-btn-small" type="submit">Vote</button></form>` : ''}
+${(mine || staff) && q.status === 'suggested' ? `<form method="post" action="/q/${esc(q.slug)}/accept" class="fu-inline"><button class="fu-btn fu-btn-small fu-btn-quiet" type="submit">Accept this one</button></form>` : ''}
 </li>`).join('')}</ol>` : empty('No suggestion yet. Share the board link and let chat start.', '#fu-suggest', 'Suggest one')}
 </section>
 <p class="fu-fine">Share this board: <code>${esc(b.id)}</code>. Chat commands: <code>!quest vote &lt;slug&gt;</code> and <code>!quest suggest &lt;text&gt;</code>. Fun reads public chat history; it never posts.</p>
@@ -270,12 +290,14 @@ ${(mine || staff) && q.status === 'suggested' ? `<form method="post" action="/qu
 
 function quest({ q, board: b, live = null, signedIn = false, voted = false, mine = false, staff = false, flash = null, problem = null, verifyVotes = 3 } = {}) {
     const owner = mine || staff;
+    // Only a reply for the board's own subject may rename the byline, and a blank name never does: the saved handle stays.
+    const displayName = b?.streamer_subject && live?.found && live.subject === b.streamer_subject ? live.display_name?.trim() : null;
     return `<div class="fu-wrap" id="fu-quest" data-quest="${esc(q.slug)}">
 <article class="fu-quest-detail">
-<header class="fu-page-h"><p class="fu-kicker">${categoryLabel(q.category)} · ${statusBadge(q.status)}${mine ? ' · your quest' : ''}</p><h1>${esc(q.title)}</h1>
+<header class="fu-page-h"><p class="fu-kicker">${categoryLabel(q.category)} · ${statusBadge(q.status)}${mine ? ' · your quest' : ''}${viewCount(viewRef('quest', q), true)}</p><h1>${esc(q.title)}</h1>
 ${mine ? `<p><button type="button" class="fu-btn fu-btn-quiet" data-ov-share-sheet data-kind="quest" data-id="${esc(q.slug)}" data-title="${esc(q.title)}">Share</button></p>` : ''}
 <p class="fu-lede">${esc(q.brief)}</p>
-<dl class="fu-facts"><div><dt>Votes</dt><dd><strong id="fu-quest-votes">${Number(q.votes) || 0}</strong></dd></div><div><dt>Verification checks</dt><dd id="fu-quest-checks">${Number(q.checks) || 0}</dd></div><div><dt>On Live</dt><dd>${q.streamer_username && q.stream_url ? `<a href="${esc(q.stream_url)}" rel="noopener">@${esc(q.streamer_username)}</a>${live && live.live ? ' · live now' : ''}` : '—'}</dd></div><div><dt>Badge</dt><dd>${q.reward_badge ? esc(q.reward_badge) : 'paid on verification'}</dd></div></dl>
+<dl class="fu-facts"><div><dt>Votes</dt><dd><strong id="fu-quest-votes">${Number(q.votes) || 0}</strong></dd></div><div><dt>Verification checks</dt><dd id="fu-quest-checks">${Number(q.checks) || 0}</dd></div><div><dt>On Live</dt><dd>${q.streamer_username && q.stream_url ? `<a href="${esc(q.stream_url)}" rel="noopener">@${esc(displayName || q.streamer_username)}</a>${live && live.live ? ' · live now' : ''}` : '—'}</dd></div><div><dt>Badge</dt><dd>${q.reward_badge ? esc(q.reward_badge) : 'paid on verification'}</dd></div></dl>
 ${q.place_name ? `<p class="fu-muted">Place: ${esc(q.place_name)}${q.city ? `, ${esc(q.city)}` : ''}${q.accessible ? ' · accessible' : ''}</p>` : ''}</header>
 ${flash ? `<p class="fu-note" role="status">${esc(flash)}</p>` : ''}
 ${problem ? `<p class="fu-note is-bad" role="alert">${esc(problem)}</p>` : ''}
@@ -355,14 +377,14 @@ ${list.length ? `<ol class="fu-plans" id="fu-public-plans">${list.map((p) => pla
 </div>`;
 }
 
-function plan({ p, options = [], winner = null, signedIn = false, mine = false, staff = false, flash = null, problem = null, myOptionId = null, totalVotes = 0, now = Date.now(), base = '' } = {}) {
+function plan({ p, options = [], winner = null, today = 'not_public', signedIn = false, mine = false, staff = false, flash = null, problem = null, myOptionId = null, totalVotes = 0, now = Date.now(), base = '' } = {}) {
     const owner = mine || staff;
     // "Remind me" for the moment the plan starts (plan L48 R3), beside the page's own actions; only when the start
     // is still ahead.
     const remind = remindLink(p, { now, url: base ? `${base}/plans/${encodeURIComponent(p.slug)}` : '', action: true });
     return `<div class="fu-wrap" id="fu-plan" data-plan="${esc(p.slug)}">
 <article class="fu-plan-detail">
-<header class="fu-page-h"><p class="fu-kicker">${statusBadge(p.status)} · ${p.visibility === 'public' ? 'public' : p.visibility === 'unlisted' ? 'share link' : 'private'}</p><h1>${esc(p.title)}</h1>
+<header class="fu-page-h"><p class="fu-kicker">${statusBadge(p.status)} · ${p.visibility === 'public' ? 'public' : p.visibility === 'unlisted' ? 'share link' : 'private'}${viewCount(viewRef('plan', p), true)}</p><h1>${esc(p.title)}</h1>
 ${mine ? `<p><button type="button" class="fu-btn fu-btn-quiet" data-ov-share-sheet data-kind="plan" data-id="${esc(p.slug)}" data-title="${esc(p.title)}">Share</button></p>` : ''}
 <p class="fu-lede">${p.summary ? esc(p.summary) : `A group plan${p.city ? ` in ${esc(p.city)}` : ''}.`}</p>
 <dl class="fu-facts"><div><dt>Starts</dt><dd>${when(p.starts_at)}</dd></div><div><dt>Timezone</dt><dd>${esc(p.timezone)}</dd></div><div><dt>Votes</dt><dd id="fu-plan-total">${Number(totalVotes) || 0}</dd></div><div><dt>Voting closes</dt><dd>${when(p.closes_at)}</dd></div></dl></header>
@@ -381,8 +403,11 @@ ${p.chat_username && p.status === 'voting' ? `<p class="fu-fine">Chat: <code>!pl
 </section>
 <section class="fu-section" id="fu-plan-actions" aria-labelledby="fu-plan-actions-h"><h2 id="fu-plan-actions-h">Decide and go</h2>
 ${owner && p.status === 'voting' ? `<form method="post" action="/plans/${esc(p.slug)}/decide" class="fu-inline"><button class="fu-btn" type="submit">Decide the winner</button></form>` : ''}
-${p.status === 'decided' && signedIn ? `<form method="post" action="/plans/${esc(p.slug)}/today" class="fu-inline"><button class="fu-btn" type="submit">Add the winner to my Today</button></form>` : ''}
-${p.status === 'decided' && !signedIn ? `<p class="fu-muted"><a href="/auth/login?next=${encodeURIComponent(`/plans/${p.slug}`)}">Sign in</a> to add the winner to your Today.</p>` : ''}
+${p.status === 'decided' && today === 'public' && signedIn ? `<form method="post" action="/plans/${esc(p.slug)}/today" class="fu-inline"><button class="fu-btn" type="submit" aria-describedby="fu-plan-today-note">Add the winner to my Today</button></form>` : ''}
+${p.status === 'decided' && today === 'public' && !signedIn ? `<p class="fu-muted"><a href="/auth/login?next=${encodeURIComponent(`/plans/${p.slug}`)}">Sign in</a> to add the winner to your Today.</p>` : ''}
+${p.status === 'decided' && today === 'public' ? '<p class="fu-fine" id="fu-plan-today-note">Today publishes it: a public event on your OpenVibe.Today calendar with the plan\'s title, the winner, the time and a link to this page, for anyone to see.</p>' : ''}
+${p.status === 'decided' && today === 'unknown' ? '<p class="fu-fine" id="fu-plan-today-note">Who can see this plan could not be checked just now, so OpenVibe.Today is not offered. Reload the page in a moment.</p>' : ''}
+${p.status === 'decided' && today === 'not_public' ? `<p class="fu-fine" id="fu-plan-today-note">This plan is not public, so it does not go on OpenVibe.Today, where events are seen by others.${remind ? ' Remind me sets a reminder only you get.' : ''}</p>` : ''}
 ${owner ? `<form method="post" action="/plans/${esc(p.slug)}/options" class="fu-form fu-card fu-add-option"><h3>Add an option</h3><label class="fu-field"><span>Title</span><input name="title" type="text" maxlength="120" required></label><label class="fu-field"><span>Place (optional)</span><input name="place_name" type="text" maxlength="200"></label><label class="fu-check"><input type="checkbox" name="accessible" value="1"> Accessible</label><button class="fu-btn fu-btn-quiet" type="submit">Add it</button></form>` : ''}
 ${owner && p.status === 'voting' ? `<p class="fu-fine">Add options before you decide. The vote is one per person or public chat username.</p>` : ''}
 </section>
@@ -420,7 +445,7 @@ ${ep('GET', '/api/v1/plans?limit=&cursor=&city=', 'Public plans, newest first.')
 ${ep('GET', '/api/v1/plans/:slug', 'One plan with options, vote counts and the winner.')}
 ${ep('POST', '/api/v1/plans', '<code>{ title, starts_at, timezone, options[] }</code>; the owner decides.')}
 ${ep('POST', '/api/v1/plans/:slug/options|vote|decide', 'Add an option, cast one vote, choose the winner (tie is refused).')}
-${ep('POST', '/api/v1/plans/:slug/today', 'Adds the winner to the caller\'s own OpenVibe.Today with their token and an idempotency key.')}
+${ep('POST', '/api/v1/plans/:slug/today', 'Publishes the winner of a public plan as a public event on the caller\'s own OpenVibe.Today, with their token and an idempotency key. A plan that is not public is refused (409 <code>fun.plan_not_public</code>).')}
 ${ep('POST', '/api/v1/plans/:slug/hide', 'Staff.')}
 </dl></section>
 <section id="fu-search"><h2>Search</h2><p class="fu-fine">Each public quest is one <code>search.index-document@1</code> (owner <code>fun</code>, type <code>quest</code>, <code>/q/&lt;slug&gt;</code>); each public plan is type <code>plan</code> (<code>/plans/&lt;slug&gt;</code>). They are queued in <code>fun_outbox</code> and delivered to OpenVibe.Search within a minute; hiding or cancelling queues a tombstone.</p></section>
@@ -451,6 +476,6 @@ ${q.place_name ? `<p class="fu-overlay-place">${esc(q.place_name)}</p>` : ''}
 
 module.exports = {
     home, guide, quests, questNew, board, quest, livePage, plans, plan, planNew, developers, signIn, notFound, overlay,
-    questCard, planCard, miniMap, placeCard, eventCard, statusBadge, categoryLabel, cityMotif,
+    questCard, planCard, viewRef, miniMap, placeCard, eventCard, statusBadge, categoryLabel, cityMotif,
     STATUS_LABEL, CATEGORY_LABEL, KIND_LABEL,
 };

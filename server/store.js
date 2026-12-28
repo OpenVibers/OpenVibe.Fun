@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const { ids } = require('openvibe-contracts');
 const safety = require('./quests/safety');
+const { todayVisibility } = require('./today');
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const USERNAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
@@ -137,10 +138,22 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     /**
      * The audience a quest or plan really has (design 2026-11-06, step 6): its share row, or — for a row made before
      * the move — its old column, 1:1. The column is kept written on every change, so gathered queries still filter on it.
+     * Only a lookup that answers "no row" falls back to the column: a lookup that fails is null (unknown), never the
+     * column's word, because a stale `public` column would then read, and publish, a plan whose share says link (12-22).
      */
     async function audienceOf(kind, slug, column) {
-        const moved = sharing ? await sharing.audienceOf(kind, slug).catch(() => null) : null;
-        return moved || ({ public: 'public', unlisted: 'link', hidden: 'private' })[column] || 'private';
+        if (sharing) {
+            let moved;
+            try { moved = await sharing.audienceOf(kind, slug); } catch { return null; }
+            if (moved) return moved;
+        }
+        return ({ public: 'public', unlisted: 'link', hidden: 'private' })[column] || 'private';
+    }
+    /** The one publication decision for Today, for the POSTs and the page alike: 'public', 'not_public' or 'unknown'. */
+    async function todayDecision(plan) {
+        const audience = await audienceOf('plan', plan.slug, plan.visibility);
+        if (audience === null) return { today: 'unknown', audience };
+        return { today: todayVisibility(plan, audience) ? 'public' : 'not_public', audience };
     }
 
     /** Whether this viewer may read it: the owner and staff always, Everyone/link anyone, Specific people only members. */
@@ -152,6 +165,38 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             return await sharing.canView(subject ? { kind: 'user', subject } : null, kind, slug).catch(() => false);
         }
         return false;
+    }
+    /**
+     * A quest staff hid (status 'hidden') stays hidden from everyone but staff and its board's streamer, whatever its
+     * audience says later: the streamer's Share sheet can widen the audience again, never undo a takedown. The status,
+     * not the visibility, decides, because a suggestion that was not chosen is also kept with visibility 'hidden'.
+     */
+    async function questReadable(quest, { subject = null, staff = false, owner = false } = {}) {
+        if (quest.status === 'hidden' && !staff && !owner) return false;
+        return await readerMaySee('quest', quest.slug, quest.visibility, { subject, staff, owner });
+    }
+    /**
+     * The quest and its board by the quest's slug, or null for a reader who may not see it. Slugs come from titles, so
+     * a private quest's slug is easy to guess: its page, its report and the streamer's actions all answer "No such
+     * quest" to anyone who could not open its page, never "Only the streamer…" (which says it exists) or a success.
+     */
+    async function questForReader(slug, { subject = null, staff = false } = {}, t) {
+        const quest = await byQuestSlug(slug, t);
+        if (!quest) return null;
+        const board = await boardById(quest.board_id, t);
+        const owner = Boolean(subject && board && board.streamer_subject === subject);
+        if (!await questReadable(quest, { subject, staff, owner })) return null;
+        return { quest, board, owner };
+    }
+    /**
+     * The plan by its slug, or null for a reader who may not see it. Slugs come from titles, so a private plan's slug is
+     * easy to guess: every write and lookup on a plan answers "No such plan" to anyone who could not open its page.
+     */
+    async function planForReader(slug, { subject = null, staff = false } = {}, t) {
+        const plan = await planBySlug(slug, t);
+        if (!plan) return null;
+        const owner = Boolean(subject && plan.owner_subject === subject);
+        return await readerMaySee('plan', plan.slug, plan.visibility, { subject, staff, owner }) ? plan : null;
     }
     async function planById(id, t) {
         return await q(t).maybe('SELECT * FROM fun_plans WHERE id = $1', [String(id || '')]);
@@ -214,10 +259,21 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return rows.map(wireBoard);
     }
 
-    async function boardPage(id) {
+    /**
+     * A board and the quests on it this reader may open. The board is a share link, so its list holds to the same rule
+     * as each quest's page: its streamer and staff see every suggestion; anyone else never sees the title or slug of an
+     * Only me quest (a passed-over suggestion, a staff takedown), of a quest staff hid, or of Specific people they are
+     * not one of.
+     */
+    async function boardPage(id, { subject = null, staff = false } = {}) {
         const board = await boardById(id);
         if (!board) return null;
-        const rows = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
+        const all = await db.many('SELECT * FROM fun_quests WHERE board_id = $1 ORDER BY created_at ASC', [id]);
+        const owner = Boolean(subject && board.streamer_subject === subject);
+        const rows = [];
+        for (const r of all) {
+            if (await questReadable(r, { subject, staff, owner })) rows.push(r);
+        }
         const counts = await voteCounts(rows.map((r) => r.id));
         return {
             board: wireBoard(board),
@@ -327,9 +383,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
 
     async function acceptQuest({ slug, subject, staff = false }) {
         return await s.tx(async (t) => {
-            const quest = await byQuestSlug(slug, t);
-            if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            const board = await boardById(quest.board_id, t);
+            const found = await questForReader(slug, { subject, staff }, t);
+            if (!found) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            const { quest, board } = found;
             if (!board) return refusal(404, 'fun.board_not_found', 'No such quest board.');
             if (!staff && board.streamer_subject !== subject) return refusal(403, 'fun.streamer_required', 'Only the streamer whose board this is can accept a quest.');
             if (quest.status === 'accepted' || quest.status === 'live' || quest.status === 'completed' || quest.status === 'verified') return { ok: true, quest: wireQuest(quest), unchanged: true };
@@ -355,9 +411,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     async function setQuestStatus({ slug, subject, staff = false, to }) {
         if (!['live', 'completed'].includes(to)) return refusal(400, 'fun.quest.invalid', 'to must be live or completed');
         return await s.tx(async (t) => {
-            const quest = await byQuestSlug(slug, t);
-            if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            const board = await boardById(quest.board_id, t);
+            const found = await questForReader(slug, { subject, staff }, t);
+            if (!found) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            const { quest, board } = found;
             if (!staff && (!board || board.streamer_subject !== subject)) return refusal(403, 'fun.streamer_required', 'Only the streamer can change a quest\'s state.');
             const from = to === 'live' ? ['accepted'] : ['live'];
             if (!from.includes(quest.status)) return refusal(409, 'fun.quest_state', `A quest must be ${from.join(' or ')} before it can be ${to}.`);
@@ -374,9 +430,9 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     async function verifyQuest({ slug, subject, staff = false, via = 'moderator' }) {
         if (!['chat', 'moderator'].includes(via)) return refusal(400, 'fun.quest.invalid', 'via must be chat or moderator', 'via');
         return await s.tx(async (t) => {
-            const quest = await byQuestSlug(slug, t);
-            if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            const board = await boardById(quest.board_id, t);
+            const found = await questForReader(slug, { subject, staff }, t);
+            if (!found) return refusal(404, 'fun.quest_not_found', 'No such quest.');
+            const { quest, board } = found;
             if (!staff && (!board || board.streamer_subject !== subject)) return refusal(403, 'fun.streamer_required', 'Only the streamer can verify this quest.');
             if (quest.status === 'verified') return { ok: true, quest: wireQuest(quest), unchanged: true };
             if (quest.status !== 'completed') return refusal(409, 'fun.quest_not_completed', 'The quest must be completed before it is verified.');
@@ -433,7 +489,8 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await s.tx(async (t) => {
             const quest = await byQuestSlug(slug, t);
             if (!quest) return refusal(404, 'fun.quest_not_found', 'No such quest.');
-            // taken down is status 'hidden': the column word 'hidden' alone is also how Only me and Specific people are kept
+            // Only a takedown is "already done": a quest that is Only me or was not chosen is kept with visibility
+            // 'hidden' too, and must still be marked hidden, or a later Share change would show it again.
             if (quest.status === 'hidden') return { ok: true, quest: wireQuest(quest), unchanged: true };
             const updated = await t.maybe("UPDATE fun_quests SET visibility = 'hidden', status = 'hidden', revision = revision + 1, updated_at = now() WHERE id = $1 RETURNING *", [quest.id]);
             if (sharing) await sharing.setSystemAudience('quest', quest.slug, 'hidden', t);
@@ -443,13 +500,11 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
     }
 
     async function questForPage(slug, { subject = null, staff = false } = {}) {
-        const quest = await byQuestSlug(slug);
-        if (!quest) return null;
-        const board = await boardById(quest.board_id);
-        const isOwner = Boolean(subject && board && board.streamer_subject === subject);
         // Its audience (the share row, else the old column) decides: Only me is the owner's, Specific people is its
         // members', Everyone and Anyone with the link are readable by whoever has the address.
-        if (!await readerMaySee('quest', quest.slug, quest.visibility, { subject, staff, owner: isOwner })) return null;
+        const found = await questForReader(slug, { subject, staff });
+        if (!found) return null;
+        const { quest, board, owner: isOwner } = found;
         const counts = await countsForQuest(quest.id);
         const voted = subject ? Boolean(await db.maybe('SELECT 1 AS x FROM fun_quest_votes WHERE quest_id = $1 AND voter = $2', [quest.id, subject])) : false;
         return { quest: wireQuest(quest, { votes: counts.votes, checks: counts.checks, mine: isOwner, voted }), board: wireBoard(board) };
@@ -566,7 +621,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         const t = clean(title, 120);
         if (t.length < 1 || t.length > 120) return refusal(400, 'fun.plan.invalid', 'option title must be 1 to 120 characters', 'title');
         return await s.tx(async (tx) => {
-            const plan = await planBySlug(slug, tx);
+            const plan = await planForReader(slug, { subject, staff }, tx);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && plan.owner_subject !== subject) return refusal(403, 'fun.plan_owner', 'Only the plan owner can add an option.');
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
@@ -620,7 +675,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
 
     async function decidePlan({ slug, subject, staff = false }) {
         return await s.tx(async (t) => {
-            const plan = await planBySlug(slug, t);
+            const plan = await planForReader(slug, { subject, staff }, t);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && plan.owner_subject !== subject) return refusal(403, 'fun.plan_owner', 'Only the plan owner can decide it.');
             if (plan.status !== 'voting') return refusal(409, 'fun.plan_closed', 'This plan is not voting.');
@@ -654,6 +709,7 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
             options,
             winner: plan.winner_option_id ? options.find((o) => o.id === plan.winner_option_id) || null : null,
             isOwner,
+            today: (await todayDecision(plan)).today,
         };
     }
 
@@ -682,18 +738,23 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         };
     }
 
-    async function planForToday(slug) {
-        const plan = await planBySlug(slug);
+    async function planForToday(slug, { subject = null, staff = false } = {}) {
+        const plan = await planForReader(slug, { subject, staff });
         if (!plan) return null;
         if (plan.status !== 'decided' || !plan.winner_option_id) return { plan: wirePlan(plan), error: 'not_decided' };
+        // Reading a plan is not publishing it: a Today event is seen by others, so only a plan for Everyone goes there,
+        // and a share lookup that failed publishes nothing
+        const { today, audience } = await todayDecision(plan);
+        if (today === 'unknown') return { plan: wirePlan(plan), error: 'audience_unknown' };
+        if (today !== 'public') return { plan: wirePlan(plan), error: 'not_public' };
         const options = (await db.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [plan.id])).map((o) => wireOption(o));
-        return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null };
+        return { plan: wirePlan(plan, { options }), winner: options.find((o) => o.id === plan.winner_option_id) || null, audience };
     }
 
     /** Staff takes a plan down; its owner removes it (12-07: an owner had no way to remove a plan of their own). */
     async function hidePlan({ slug, staff = false, subject = null }) {
         return await s.tx(async (t) => {
-            const plan = await planBySlug(slug, t);
+            const plan = await planForReader(slug, { subject, staff }, t);
             if (!plan) return refusal(404, 'fun.plan_not_found', 'No such plan.');
             if (!staff && !(subject && plan.owner_subject === subject)) return refusal(403, 'fun.staff_required', 'Only its owner or staff can remove a plan.');
             // removed is cancelled: 'hidden' alone is also how "Only me" is kept, so it cannot mean removed
@@ -756,9 +817,27 @@ function createStore(s, { search = { sync: async () => null }, config = {}, shar
         return await db.many("SELECT slug, title, summary, status, city, starts_at FROM fun_plans WHERE visibility = 'public' AND status IN ('voting','decided') ORDER BY starts_at ASC LIMIT $1", [limit]);
     }
 
+    /**
+     * A share change moved a quest or plan into or out of Everyone (server/sharing.js, same transaction): its Search
+     * document follows, at a new revision, so a narrowed one is tombstoned and a widened one is indexed.
+     */
+    async function syncPublication(kind, slug, t) {
+        if (kind === 'plan') {
+            const row = await t.maybe('UPDATE fun_plans SET revision = revision + 1 WHERE slug = $1 RETURNING *', [String(slug)]);
+            if (!row) return;
+            const options = (await t.many('SELECT * FROM fun_plan_options WHERE plan_id = $1 ORDER BY position', [row.id])).map((o) => wireOption(o));
+            await search.sync(t, 'plan', wirePlan(row, { options }), options);
+        } else if (kind === 'quest') {
+            const row = await t.maybe('UPDATE fun_quests SET revision = revision + 1 WHERE slug = $1 RETURNING *', [String(slug)]);
+            if (row) await search.sync(t, 'quest', wireQuest(row));
+        }
+    }
+
     return {
+        syncPublication,
         wireBoard, wireQuest, wirePlan, wireOption, wireReport, wireReward,
-        byQuestSlug, byQuestId, boardById, planBySlug, planById, uniqueSlug,
+        byQuestSlug, byQuestId, boardById, planBySlug, planForReader, planById, uniqueSlug,
+        questForReader,
         createBoard, boardForSubject, boardPage, openBoardsForChat, createSuggestion, questsForSubject,
         castQuestVote, recordQuestCheck, acceptQuest, setQuestStatus, verifyQuest, hideQuest, questForPage,
         listQuests, featuredQuests,

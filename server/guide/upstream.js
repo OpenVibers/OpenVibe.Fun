@@ -9,7 +9,8 @@
  *   pace      one request a second per host by default; calls to a host queue behind each other
  *   cache     every answer is kept in fun_geo_cache for 7 days (OSM) or 15 minutes (Ticketmaster); a place is
  *             geocoded once, an area queried once, not once per visitor
- *   stale     if a host is down, the last answer is served from the cache rather than losing the page
+ *   stale     if a host is down, the last answer is served from the cache rather than losing the page; an answer
+ *             expired longer than FUN_GEO_STALE_TTL_MS (OSM) or FUN_TICKETMASTER_STALE_TTL_MS is deleted
  *   bound     Overpass is one `around:` radius and one set of tags, never a bulk download
  *
  * Only a URL built from configured bases is fetched; nothing a caller sends becomes a URL. No Ticketmaster key is
@@ -135,7 +136,25 @@ function createUpstreams({ config, s, fetchImpl = globalThis.fetch, now = () => 
              ON CONFLICT (key) DO UPDATE SET body = EXCLUDED.body, fetched_at = EXCLUDED.fetched_at, expires_at = EXCLUDED.expires_at`,
             [key, JSON.stringify(body), fetchedAt, expiresAt],
         );
+        await prune();
         return { fetched_at: fetchedAt, expires_at: expiresAt };
+    }
+
+    /**
+     * Drop the answers nothing will serve again: expired longer ago than their source's stale window (OSM 30 days,
+     * Ticketmaster a day by default). Ticketmaster searches are keyed by the hour, so each place leaves a row an hour.
+     * An answer still inside its stale window stays: it is the outage fallback. Cleanup never fails the answer.
+     */
+    async function prune() {
+        try {
+            await db.exec(
+                `DELETE FROM fun_geo_cache WHERE (expires_at < $1::timestamptz AND key NOT LIKE 'ticketmaster:%')
+                    OR (expires_at < $2::timestamptz AND key LIKE 'ticketmaster:%')`,
+                [new Date(now() - osm.staleTtlMs).toISOString(), new Date(now() - tm.staleTtlMs).toISOString()],
+            );
+        } catch (err) {
+            log.warn && log.warn(`[guide] cache cleanup failed: ${(err && err.message) || err}`);
+        }
     }
 
     /** GET/POST one configured URL → its JSON. `problem(body)` names why a 200 answer cannot be used; it then fails like an error status. */

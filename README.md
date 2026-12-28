@@ -102,7 +102,7 @@ gets per-actor minute/hour limits (`FUN_LIMITS_MINUTE`, `FUN_LIMITS_HOUR`).
 | `GET /plans?limit=&cursor=&city=` | public group plans |
 | `GET /plans/:slug` | one plan with options, vote counts and the winner |
 | `POST /plans` | start a plan: title, start, timezone, 1–10 options |
-| `POST /plans/:slug/options\|vote\|decide\|today` | add an option, cast one vote, choose the winner (tie refused), add the winner to your own Today |
+| `POST /plans/:slug/options\|vote\|decide\|today` | add an option, cast one vote, choose the winner (tie refused), add a public plan's winner to your own Today as a public event |
 | `POST /plans/:slug/hide` | staff hides a plan and writes a Search tombstone |
 | `POST /plans/:slug/report` | signed-in report |
 | `GET /reports` | staff: open reports |
@@ -112,7 +112,7 @@ Validation refusals are `400 { code: "fun.invalid" }` (or `fun.quest.invalid`, `
 `fun.streamer_required`, `fun.streamer_username`, `fun.cross_site`, `fun.not_found`, `fun.quest_not_found`,
 `fun.plan_not_found`, `fun.board_not_found`, `fun.board_closed`, `fun.board_full`, `fun.quest_closed`,
 `fun.quest_state`, `fun.quest_quorum`, `fun.plan_owner`, `fun.plan_closed`, `fun.plan_tie`,
-`fun.plan_no_votes`, `fun.plan_not_decided`, `fun.rate_limited`, `fun.guide.invalid`, `fun.guide.not_found`,
+`fun.plan_no_votes`, `fun.plan_not_decided`, `fun.plan_not_public`, `fun.plan_audience_unavailable`, `fun.rate_limited`, `fun.guide.invalid`, `fun.guide.not_found`,
 `fun.guide.upstream`, `fun.channel_not_found`, `fun.live.unavailable`, `fun.today.*`.
 
 ## IRL quests and safety
@@ -122,7 +122,11 @@ streamer did not choose and `hidden` for a staff takedown. Before any suggestion
 checks it against a small, explainable list of dangerous, illegal, trespassing, harassment and adult patterns. The
 plan's own playful example ("get a stranger to beatbox") is allowed; "climb a bridge and jump off" is not. The
 streamer can make a board accessible-only and cap the number of suggestions. The public page carries a report form;
-staff see the open reports and can hide the quest.
+staff see the open reports and can hide the quest. A quest someone may not open (Only me, or Specific people
+they are not one of) is `404 fun.quest_not_found` ("No such quest.") to them on its page, its report and the
+accept/live/complete/verify actions alike, never a 403 that says it exists: its slug comes from its title. A board's
+list (its page, `GET /api/v1/quests/boards/:id` and the Markdown twin) leaves such a quest out for that reader; the
+streamer and staff see every suggestion.
 
 Chat voting is read-only. A timer reads one page of the public `GET /api/chat/channel/by-subject/<subject>/history` and
 applies at most one command per message id (`fun_chat_seen`):
@@ -173,7 +177,11 @@ A plan has 1–10 options and one vote per person (or public chat username); a v
 The owner or staff decides; a tie is `409 fun.plan_tie`. A decided plan's winner can be added to the viewer's own
 Today: `POST /plans/:slug/today` calls Today's public `POST /api/v1/events` with the viewer's Network token and
 `Idempotency-Key: fun-plan-<plan id>`. Fun never fans out to other people's calendars; each person adds it to
-their own Today. A hidden plan is 404 to the public.
+their own Today. A hidden plan is 404 to the public. Today has no "only me" event (`public` or `followers`), so
+only a plan for Everyone goes there, as `public`; a plan for anyone with the link, specific people or only its owner is
+`409 fun.plan_not_public` before Today is called, and its page says so instead of offering the button. The page and
+both POSTs take this from the plan's share row; only a lookup that finds no row falls back to the old column, and a
+lookup that fails sends nothing (`503 fun.plan_audience_unavailable`).
 
 ## Pages
 
@@ -200,13 +208,21 @@ for a signed-in person is `private, no-store`; a board share page is `no-store`.
 and the main session designs them. `robots.txt`, `sitemap.xml`, `llms.txt` and `llms-full.txt` list the public pages
 and every public quest/plan.
 
+**Views.** A public quest is `fun:quest:<id>` and a public plan `fun:plan:<id>` (the owner/type/id of its Search
+document) in OpenVibe.Media's view store, through `openvibe-shared/ov-views.js`; Fun keeps no counter of its own.
+Every card of one (home, `/quests`, `/plans`, `/live`, a board) carries `data-ov-view` and a `data-ov-view-count`
+place in its time/author line; its page has `data-ov-view-open` on `<main>` and the number in its top line.
+`viewRef()` in `server/views/index.js` is the one decision: an unlisted, private, hidden, rejected or cancelled item
+gets no ref and shows no number. Test: `views-everywhere`.
+
 ## Search
 
 Each public quest is one `search.index-document@1` (owner `fun`, type `quest`, page `/q/<slug>`); each public plan is
 type `plan` (`/plans/<slug>`). The document carries the public title/brief/body, facets (`status`, `category`,
 `city`, `accessible`, `streamer`, `source`), human authorship and a Live channel provenance reference for a quest.
 Publishing, accepting, moving or deciding writes/updates the document in the same transaction; hiding or
-cancelling writes a tombstone. Rows live in `fun_outbox`; the relay is deliberately not in v1 and needs the
+cancelling writes a tombstone, and so does a Share sheet change that takes it off Everyone (one back to Everyone
+indexes it again). Rows live in `fun_outbox`; the relay is deliberately not in v1 and needs the
 `search.document.write` grant.
 
 ## The first proof (covered by the tests)
@@ -242,10 +258,10 @@ SSO, pages/cache, coins opt-in, and account export/deletion.
 AGPL-3.0-only. See [LICENSE](LICENSE).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.493.0
-- openvibe-sdk: v0.240.0
-- openvibe-shared: v4.500.0
-- openvibe-publishing: v1.12.3
+- openvibe-contracts: v0.514.0
+- openvibe-sdk: v0.260.0
+- openvibe-shared: v4.554.0
+- openvibe-publishing: v1.18.0
 <!-- versions:end -->
 
 ### Username rollout

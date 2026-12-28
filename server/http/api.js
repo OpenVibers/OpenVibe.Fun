@@ -36,6 +36,9 @@ const ideas = require('../quests/ideas');
 const { planEvent } = require('../today');
 const { duringOutage } = require('../guide/places');
 
+const AUDIENCE_UNKNOWN = 'Who can see this plan could not be checked just now, so nothing was sent to OpenVibe.Today. Try again in a moment.';
+const NOT_PUBLIC = 'Only a public plan can go on OpenVibe.Today: a Today event is seen by others. Use Remind me for a reminder only you get.';
+
 function createApi(ctx) {
     const { config, s, principal, store, guide, upstreams, coins } = ctx;
     const r = asyncRouter();
@@ -121,7 +124,8 @@ function createApi(ctx) {
     });
 
     r.get('/quests/boards/:id', async (req, res) => {
-        const out = await store.boardPage(String(req.params.id || ''));
+        const subject = req.principal.kind === 'user' ? req.principal.subject : null;
+        const out = await store.boardPage(String(req.params.id || ''), { subject, staff: isStaff(req.principal) });
         if (!out) return problem(res, 404, 'fun.board_not_found', 'No such quest board.');
         return res.json(out);
     });
@@ -182,7 +186,7 @@ function createApi(ctx) {
         const board = await store.boardById(boardId);
         if (!board) return problem(res, 404, 'fun.board_not_found', 'No such quest board.');
         if (!isStaff(req.principal) && board.streamer_subject !== req.principal.subject) return problem(res, 403, 'fun.streamer_required', 'Only the streamer whose board this is can add an idea.');
-        const out0 = await store.boardPage(boardId);
+        const out0 = await store.boardPage(boardId, { subject: req.principal.subject, staff: isStaff(req.principal) });
         const remaining = ideas.forBoard({ accessibleOnly: Boolean(board.accessible_only), excludeTitles: (out0 ? out0.quests : []).map((q) => q.title) });
         const idea = remaining[0] || null;
         if (!idea) return problem(res, 409, 'fun.no_idea', 'There is no unused safe idea left for this board.');
@@ -234,8 +238,9 @@ function createApi(ctx) {
     });
 
     r.post('/quests/:slug/report', requirePerson, async (req, res) => {
-        const quest = await store.byQuestSlug(String(req.params.slug || ''));
-        if (!quest) return problem(res, 404, 'fun.quest_not_found', 'No such quest.');
+        const found = await store.questForReader(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
+        if (!found) return problem(res, 404, 'fun.quest_not_found', 'No such quest.');
+        const { quest } = found;
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await store.createReport({ targetKind: 'quest', targetId: quest.id, subject: req.principal.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });
         if (!out.ok) return refuse(res, out);
@@ -312,14 +317,16 @@ function createApi(ctx) {
     });
 
     r.post('/plans/:slug/today', requirePerson, async (req, res) => {
-        const out = await store.planForToday(String(req.params.slug || ''));
+        const out = await store.planForToday(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
         if (!out) return problem(res, 404, 'fun.plan_not_found', 'No such plan.');
         if (out.error === 'not_decided') return problem(res, 409, 'fun.plan_not_decided', 'Decide the plan before adding it to Today.');
+        if (out.error === 'audience_unknown') return problem(res, 503, 'fun.plan_audience_unavailable', AUDIENCE_UNKNOWN);
+        if (out.error === 'not_public') return problem(res, 409, 'fun.plan_not_public', NOT_PUBLIC);
         if (!out.winner) return problem(res, 409, 'fun.plan_no_winner', 'This plan has no chosen option.');
         const plan = out.plan;
         if (new Date(plan.starts_at).getTime() < Date.now() + 5 * 60_000) return problem(res, 409, 'fun.plan_too_late', 'The plan starts too soon to add it to Today.');
         if (!req.principal.token) return problem(res, 401, 'fun.sign_in_required', 'A person\'s Network token is needed to add a plan to Today.');
-        const body = planEvent(config, plan, out.winner);
+        const body = planEvent(config, plan, out.winner, { audience: out.audience });
         try {
             const created = await upstreams.todayCreate({ token: req.principal.token, body, idempotencyKey: `fun-plan-${plan.id}` });
             return res.status(201).json({ event_id: created.id, url: created.url });
@@ -335,7 +342,7 @@ function createApi(ctx) {
     });
 
     r.post('/plans/:slug/report', requirePerson, async (req, res) => {
-        const plan = await store.planBySlug(String(req.params.slug || ''));
+        const plan = await store.planForReader(String(req.params.slug || ''), { subject: req.principal.subject, staff: isStaff(req.principal) });
         if (!plan) return problem(res, 404, 'fun.plan_not_found', 'No such plan.');
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const out = await store.createReport({ targetKind: 'plan', targetId: plan.id, subject: req.principal.subject, kind: b.kind || 'safety', reason: b.reason, note: b.note });

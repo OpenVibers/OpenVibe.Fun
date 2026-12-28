@@ -77,7 +77,7 @@ async function createApp(opts = {}) {
     const search = createSearchIndex({ config, s, onQueued: () => searchRelay.kick() });
     // The one sharing system (design 2026-11-06, step 6): Fun's visibility columns move onto share rows; the column
     // is still written, so an old reader fails closed.
-    const sharing = opts.sharing || createSharing({ db: s.db, config, fetchImpl, log });
+    const sharing = opts.sharing || createSharing({ db: s.db, config, fetchImpl, log, onPublicChange: (kind, slug, tx) => store.syncPublication(kind, slug, tx) });
     const store = createStore(s, { search, config, sharing });
     const upstreams = createUpstreams({ config, fetchImpl, now: s.now, log });
     const guideUpstream = createGuideUpstreams({ config, s, fetchImpl, now: s.now, log });
