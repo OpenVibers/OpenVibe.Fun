@@ -55,10 +55,15 @@ function createChatSync({ config, s, store, upstreams, log = console, now = () =
     let timer = null;
     let running = false;
 
+    /**
+     * The channels with a board or a plan that can still take chat commands. A plan whose voting closed (its streamer
+     * never pressed decide, so it stays 'voting') drops out a day after its close, as a board does: only 20 channels
+     * are read, so ones that can no longer take a vote must not hold a place another streamer's open board needs.
+     */
     async function boardsToRead() {
         const rows = await s.db.many(
             `SELECT DISTINCT chat_subject FROM fun_quest_boards WHERE chat_subject IS NOT NULL AND closes_at > now() - interval '1 day'
-             UNION SELECT DISTINCT chat_subject FROM fun_plans WHERE status = 'voting' AND visibility <> 'hidden' AND chat_subject IS NOT NULL
+             UNION SELECT DISTINCT chat_subject FROM fun_plans WHERE status = 'voting' AND visibility <> 'hidden' AND chat_subject IS NOT NULL AND closes_at > now() - interval '1 day'
              ORDER BY chat_subject LIMIT 20`,
         );
         return rows.map((r) => r.chat_subject).filter((u) => SUBJECT_RE.test(String(u)));
