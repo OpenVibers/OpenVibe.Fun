@@ -260,7 +260,7 @@ AGPL-3.0-only. See [LICENSE](LICENSE).
 <!-- versions:start -->
 - openvibe-contracts: v0.518.0
 - openvibe-sdk: v0.263.0
-- openvibe-shared: v4.564.0
+- openvibe-shared: v4.567.0
 - openvibe-publishing: v1.18.0
 <!-- versions:end -->
 
